@@ -81,7 +81,8 @@ public sealed class MainWindow : Form
         AutoScaleDimensions=new SizeF(96F,96F);
         AutoScaleMode=AutoScaleMode.Dpi;
         Font=new Font("Segoe UI",10F);
-        Text="MOC3 Recovery 2.0.3";
+        var installedVersion = typeof(MainWindow).Assembly.GetName().Version!;
+        Text = $"MOC3 Recovery {installedVersion.ToString(installedVersion.Revision == 0 ? 3 : 4)}";
         ClientSize=new Size(960,870);
         MinimumSize=new Size(780,700);
         StartPosition=FormStartPosition.CenterScreen;
@@ -99,7 +100,31 @@ public sealed class MainWindow : Form
         var title=new Label(){Text="Recover an editable Cubism project",
             Font=new Font("Segoe UI",18,FontStyle.Bold),AutoSize=true,
             Margin=new Padding(0,0,0,20)};
-        layout.Controls.Add(title,0,0);
+        var updateLink = new LinkLabel { AutoSize = true, Visible = false, Margin = new Padding(0, 0, 0, 12) };
+        var header = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Padding.Empty };
+        header.Controls.AddRange([title, updateLink]);
+        layout.Controls.Add(header, 0, 0);
+        Shown += async (_, _) =>
+        {
+            var update = await ReleaseCheck.FindUpdateAsync(installedVersion);
+            if (IsDisposed || Disposing || update is not { } release) return;
+
+            updateLink.Text = $"MocRecovery {release.Version} is available on GitHub";
+            updateLink.LinkClicked += (_, _) =>
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(release.Url) { UseShellExecute = true });
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    MessageBox.Show(this, $"Open this address in your browser:\n{release.Url}",
+                        "Unable to open GitHub");
+                }
+            };
+            updateLink.Visible = true;
+        };
         var paths = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 2,

@@ -66,7 +66,7 @@ The report distinguishes missing referenced files, missing texture pages, compan
 
 ## Implementation
 
-C# WinForms/.NET 10 provides the window, file discovery, texture ordering, reports, backups, transactional output staging and preservation ZIP. A Windows x64 Rust engine is embedded into the EXE and extracted to a temporary folder during conversion. It uses the MIT-licensed `moc2cmo` backend, with a small main-XML setter added to support restoring display names. No Python is used by this Windows app. No network connection is used during conversion.
+C# WinForms/.NET 10 provides the window, file discovery, texture ordering, reports, backups, transactional output staging and preservation ZIP. A Windows x64 Rust engine is embedded into the EXE and extracted to a temporary folder during conversion. It uses the MIT-licensed `moc2cmo` backend, with a small main-XML setter added to support restoring display names. No Python is used by this Windows app. MocRecovery checks GitHub for a newer stable release in the background at startup. When an update is available, a link above the recovery controls opens its release page. Conversion works offline.
 
 Source code is included under `source`. The program does not include the user's model/artwork.
 

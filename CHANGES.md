@@ -1,5 +1,7 @@
 # MocRecovery 2.0.6
 
+- Check for a newer stable GitHub release at startup and display a link when one is available.
+
 - Restore linked parameter controls from CDI CombinedParameters when available. Keep optional inference for models without that field. An explicitly empty list preserves separate controls.
 
 # MocRecovery 2.0.5

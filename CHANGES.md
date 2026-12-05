@@ -1,3 +1,8 @@
+# MocRecovery 2.0.4
+
+- Infer display names for generic warp and rotation deformers using controlled artwork, recovered Part names, and parameter bindings. Record the evidence in the recovery report and preserve runtime IDs.
+- Add a Parameter hierarchy tab showing directly bound objects by parameter, Part, and deformer path, with regular key values and blend-shape keys.
+
 # MocRecovery 2.0.3
 
 - Added an experimental layered working PSD export from the compiled model and its texture atlas PNGs. Enable it in the recovery options to save a separate .working.psd beside the recovered project.

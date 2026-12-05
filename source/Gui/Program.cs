@@ -43,6 +43,11 @@ public sealed class MainWindow : Form
     private readonly TabPage artworkPage = new("Artwork") { Padding = new Padding(12) };
     private readonly DataGridView artworkGrid = CreateReportGrid("Editable artwork by ArtMesh");
     private readonly Label artworkSummary = new() { AutoSize = true, Dock = DockStyle.Fill };
+    private readonly TabPage parameterPage = new("Parameter hierarchy") { Padding = new Padding(12) };
+    private readonly TreeView parameterTree = new()
+    {
+        Dock = DockStyle.Fill, ShowNodeToolTips = true, AccessibleName = "Recovered parameter hierarchy"
+    };
     private readonly TabPage physicsPage = new("Physics") { Padding = new Padding(12) };
     private readonly Label physicsSummary = new() { AutoSize = true, Dock = DockStyle.Fill };
     private readonly DataGridView physicsGrid = CreateReportGrid("Applied physics");
@@ -81,7 +86,7 @@ public sealed class MainWindow : Form
         AutoScaleDimensions=new SizeF(96F,96F);
         AutoScaleMode=AutoScaleMode.Dpi;
         Font=new Font("Segoe UI",10F);
-        Text="MOC3 Recovery 2.0.3";
+        Text="MOC3 Recovery 2.0.4";
         ClientSize=new Size(960,870);
         MinimumSize=new Size(780,700);
         StartPosition=FormStartPosition.CenterScreen;
@@ -199,6 +204,7 @@ public sealed class MainWindow : Form
         viewport.Controls.Add(layout);
         recoveryPage.Controls.Add(viewport);
         tabs.TabPages.Add(recoveryPage);
+        parameterPage.Controls.Add(parameterTree);
         BuildReportPage(texturePage, textureGrid, textureSummary, "Texture mapping accuracy", TextureReportData.Explanation,
             ["ArtMesh", "Before (%)", "Vertices in tolerance after", "After (%)", "Worst before (px)", "Worst after (px)", "Reason"],
             ["Before (%)", "Vertices in tolerance after", "After (%)", "Worst before (px)", "Worst after (px)"]);
@@ -305,6 +311,8 @@ public sealed class MainWindow : Form
 
     private void ResetReportTab()
     {
+        tabs.TabPages.Remove(parameterPage);
+        parameterTree.Nodes.Clear();
         tabs.TabPages.Remove(artworkPage);
         artworkGrid.Rows.Clear();
         artworkSummary.Text = "";
@@ -357,9 +365,51 @@ public sealed class MainWindow : Form
                 row.Scale, row.Vertex, row.Reflect, row.Details);
         physicsGrid.ClearSelection();
         tabs.TabPages.Add(physicsPage);
+        ShowParameterHierarchy(completed.Parameters);
+        tabs.TabPages.Add(parameterPage);
         tabs.SelectedTab = reportPage;
         fullReport.Select(0, 0);
         fullReport.ScrollToCaret();
+    }
+
+    private void ShowParameterHierarchy(IReadOnlyList<ParameterNode> parameters)
+    {
+        static string Display(string name, string id) =>
+            string.IsNullOrWhiteSpace(name) || name == id ? id : $"{name} [{id}]";
+
+        parameterTree.BeginUpdate();
+        try
+        {
+            if (parameters.Count == 0) parameterTree.Nodes.Add("No recovered parameters");
+            foreach (var parameter in parameters)
+            {
+                var root = parameterTree.Nodes.Add(Display(parameter.Name, parameter.Id));
+                foreach (var part in parameter.Targets.GroupBy(target => target.PartPath))
+                {
+                    var partNode = root.Nodes.Add(string.IsNullOrEmpty(part.Key) ? "Model root" : part.Key);
+                    foreach (var chain in part.GroupBy(target => target.DeformerPath))
+                    {
+                        var owner = string.IsNullOrEmpty(chain.Key) ? partNode : partNode.Nodes.Add(chain.Key);
+                        foreach (var target in chain.GroupBy(t => (t.Id, t.Name, t.Kind)))
+                        {
+                            var node = owner.Nodes.Add($"{Display(target.Key.Name, target.Key.Id)} ({target.Key.Kind})");
+                            foreach (var binding in target)
+                            {
+                                string keys = binding.Keys.Count == 0 ? binding.Binding :
+                                    binding.Binding + " · " + string.Join(", ", binding.Keys);
+                                node.Nodes.Add(keys);
+                            }
+                            node.ToolTipText = string.Join(Environment.NewLine, node.Nodes.Cast<TreeNode>().Select(n => n.Text));
+                        }
+                    }
+                }
+                if (root.Nodes.Count == 0) root.Nodes.Add("No direct keyform or blend-shape bindings");
+            }
+        }
+        finally
+        {
+            parameterTree.EndUpdate();
+        }
     }
 
     private void ShowWarnings()

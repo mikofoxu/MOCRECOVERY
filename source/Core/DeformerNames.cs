@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
+using System.Text.RegularExpressions;
 namespace MocRecovery;
 public static class DeformerNames
 {
@@ -66,7 +67,7 @@ public static class DeformerNames
             var label=Label(source);
             string candidate=candidates.Count==1?candidates.Single():"";
             string? reason=null;
-            if(label.Value!=id || !Placeholder(id,"Warp","Rotation","Deformer"))
+            if(label.Value!=id || !GenericDeformerId(id))
                 reason="already has a descriptive name or ID";
             else if(candidates.Count>1)reason="controls differently named or unnamed ArtMeshes";
             else if(!directParents.Contains(guid))reason="no directly controlled ArtMesh";
@@ -81,6 +82,94 @@ public static class DeformerNames
         notes.Insert(0,$"Deformer display names derived from ArtMeshes: {changed}; retained: {sources.Length-changed}. Stored IDs are preserved.");
         return notes;
     }
+    internal static List<string> NameFromRig(XDocument doc)
+    {
+        var hierarchy = new ParameterHierarchy(doc);
+        var deformers = ParameterHierarchy.Deformers(doc)
+            .ToDictionary(e => ParameterHierarchy.Reference(e, "guid")!);
+        var artwork = deformers.Keys.ToDictionary(guid => guid, _ => new List<string?>());
+        foreach (var mesh in doc.Descendants("CArtMeshSource").Where(e => e.HasElements))
+        {
+            string? region = Region(ParameterHierarchy.Label(mesh)) ??
+                hierarchy.OwningParts(mesh).Select(part =>
+                    Region(ParameterHierarchy.Label(part)) ?? Region(ParameterHierarchy.Id(part)))
+                    .FirstOrDefault(value => value != null);
+            var visited = new HashSet<string>();
+            var current = mesh;
+            while (ParameterHierarchy.Reference(current, "targetDeformerGuid") is string parent &&
+                visited.Add(parent) && deformers.TryGetValue(parent, out var deformer))
+            {
+                artwork[parent].Add(region);
+                current = deformer;
+            }
+        }
+
+        var candidates = new List<(XElement Source, string Name, string Evidence)>();
+        foreach (var (guid, deformer) in deformers)
+        {
+            string id = ParameterHierarchy.Id(deformer);
+            if (ParameterHierarchy.Label(deformer) != id || !GenericDeformerId(id))
+                continue;
+
+            var regions = artwork[guid].Distinct().ToArray();
+            if (regions.Length == 0 || regions.Contains(null)) continue;
+            var drivers = hierarchy.Bindings(deformer).Select(b => b.Guid).Distinct()
+                .SelectMany(hierarchy.ParameterLabels).Where(label => label.Length > 0).Distinct().ToArray();
+            var driverRegions = drivers.Select(Region).OfType<string>().Distinct().ToArray();
+            string? region = regions.Length == 1 ? regions[0] : null;
+            if (region is "Eye" && driverRegions.Length == 1 && driverRegions[0] is "Left Eye" or "Right Eye")
+                region = driverRegions[0];
+            bool headAngles = drivers.Any(driver => Compact(driver) is
+                "paramanglex" or "paramangley" or "paramanglez" or "headanglex" or "headangley" or "headanglez");
+            if (region == null && headAngles && regions.Contains("Mouth") &&
+                regions.Any(r => r is "Eye" or "Left Eye" or "Right Eye") &&
+                regions.All(r => r is "Head" or "Face" or "Mouth" or "Eye" or "Left Eye" or "Right Eye"
+                    or "Hair" or "Front Hair" or "Back Hair"))
+                region = "Head";
+            if (region == null) continue;
+
+            string kind = deformer.Name == "CWarpDeformerSource" ? "Warp" : "Rotation";
+            string evidence = "controlled artwork: " + string.Join(", ", regions);
+            if (drivers.Length > 0) evidence += "; bound parameters: " + string.Join(", ", drivers);
+            candidates.Add((deformer, region + " " + kind, evidence));
+        }
+
+        var reserved = deformers.Values.SelectMany(d => new[] { ParameterHierarchy.Id(d), ParameterHierarchy.Label(d) })
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var notes = new List<string>();
+        foreach (var group in candidates.GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (group.Count() != 1 || !reserved.Add(group.Key)) continue;
+            var (source, name, evidence) = group.Single();
+            source.Descendants("s").Single(e => (string?)e.Attribute("xs.n") == "localName").Value = name;
+            notes.Add($"INFERRED DEFORMER NAME: {ParameterHierarchy.Id(source)} → {name} ({evidence}).");
+        }
+        return notes;
+    }
+
+    static bool GenericDeformerId(string id) =>
+        Placeholder(id, "Warp", "Rotation", "Deformer", "WarpDeformer", "RotationDeformer");
+
+    static string Compact(string name) =>
+        string.Concat(name.Where(char.IsLetterOrDigit)).ToLowerInvariant();
+
+    static string? Region(string name)
+    {
+        string value = Compact(name);
+        if (value.Contains("mouth") || value.StartsWith("lip") || value.Contains("upperlip") || value.Contains("lowerlip") || value.Contains("teeth") ||
+            value.Contains("tongue") || value.StartsWith("tooth")) return "Mouth";
+        if (value.Contains("fronthair") || value.Contains("hairfront") || value.StartsWith("bangs")) return "Front Hair";
+        if (value.Contains("backhair") || value.Contains("hairback")) return "Back Hair";
+        if (value.Contains("hair")) return "Hair";
+        if (value.Contains("eyebrow") || value.Contains("brow") || value.Contains("eyeball")) return null;
+        if (Regex.IsMatch(value, @"(?:lefteye|eyeleft|eyel(?:open|smile|blink|lash|lid|white|iris|[0-9]|$))")) return "Left Eye";
+        if (Regex.IsMatch(value, @"(?:righteye|eyeright|eyer(?:open|smile|blink|lash|lid|white|iris|[0-9]|$))")) return "Right Eye";
+        if (value.Contains("eye") || value.StartsWith("iris") || value.StartsWith("pupil")) return "Eye";
+        if (Regex.IsMatch(value, @"^face[0-9]*$")) return "Face";
+        if (Regex.IsMatch(value, @"^head[0-9]*$")) return "Head";
+        return null;
+    }
+
     internal static List<string> NameMeshesFromParts(XDocument doc)
     {
         static XElement? Field(XElement source, string type, string name) =>

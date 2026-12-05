@@ -34,6 +34,7 @@ public sealed class Plan
     public List<string> Notes { get; } = [];
     public string? DisplayInfo { get; set; }
     public IReadOnlyList<ArtworkRow> Artwork { get; internal set; } = [];
+    public IReadOnlyList<ParameterNode> Parameters { get; internal set; } = [];
     public PhysicsReport? AppliedPhysics { get; internal set; }
     public string? PhysicsInfo { get; set; }
     public string[] Outputs => BuildWorkingPsd ? [Output, Report, Backup, TextureReport, WorkingPsd] : [Output, Report, Backup, TextureReport];
@@ -210,13 +211,17 @@ public static class Recovery
                 psdResults.Add(result);
             }
             SetProgress(83,"Recovering runtime blend shapes and individual atlas source images…");
-            List<string> deformerNames=plan.InferDeformerNames
-                ? DeformerNames.NameFromArtMeshes(projectXml)
-                : ["Deformer name guesses disabled. Existing display labels retained."];
-            if (plan.InferDeformerNames) deformerNames.AddRange(DeformerNames.NameMeshesFromParts(projectXml));
             var mocBytes=File.ReadAllBytes(plan.Input);
             var supplemental=new BlendShapes(mocBytes).Apply(projectXml,recovered.RootElement);
             supplemental.Add(PartLayerOrder.Restore(projectXml, recovered.RootElement, new MocIntTables(mocBytes)));
+            List<string> deformerNames = ["Deformer name guesses disabled. Existing display labels retained."];
+            if (plan.InferDeformerNames)
+            {
+                deformerNames = DeformerNames.NameFromRig(projectXml);
+                deformerNames.AddRange(DeformerNames.NameFromArtMeshes(projectXml));
+                deformerNames.AddRange(DeformerNames.NameMeshesFromParts(projectXml));
+            }
+            plan.Parameters = new ParameterHierarchy(projectXml).Read();
             var artworkRows = new List<ArtworkRow>();
             var artworkLinks = psdResults.SelectMany(r => r.AcceptedLinks).GroupBy(r => r.MeshId).ToDictionary(g => g.Key,g => g.Last());
             supplemental.AddRange(RuntimeArtwork.Apply(projectXml,projectEntries,recovered.RootElement,plan.Textures,Path.Combine(extra,"atlas-artwork"),Stage,out int skippedCrops,artworkRows,artworkLinks,cancellationToken));
@@ -243,7 +248,7 @@ public static class Recovery
             plan.WarningCount = warningCount;
             plan.CompletionSummary = $"Engine and validation warnings: {warningCount}   ·   Atlas mesh crops skipped: {skippedCrops}";
             var report=new StringBuilder();
-            report.AppendLine("MOC3 RECOVERY REPORT — v2.0.3").AppendLine("Input: "+plan.Input).AppendLine("Output: "+plan.Output).AppendLine();
+            report.AppendLine("MOC3 RECOVERY REPORT — v2.0.4").AppendLine("Input: "+plan.Input).AppendLine("Output: "+plan.Output).AppendLine();
             if (warningCount > 0)
             {
                 report.AppendLine(Plan.WarningHeading);

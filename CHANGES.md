@@ -1,3 +1,7 @@
+# MocRecovery 2.0.6
+
+- Restore linked parameter controls from CDI CombinedParameters when available. Keep optional inference for models without that field. An explicitly empty list preserves separate controls.
+
 # MocRecovery 2.0.5
 
 - Add **Expand All** and **Collapse All** to the Parameter hierarchy tab.

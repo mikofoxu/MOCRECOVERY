@@ -167,7 +167,8 @@ public static class Recovery
             }
             var staged=Path.Combine(temp,"result.cmo3");var modelJson=Path.Combine(temp,"runtime.model.json");
             var job=Path.Combine(temp,"job.json");
-            File.WriteAllText(job,JsonSerializer.Serialize(new { input=plan.Input,output=staged,name=Path.GetFileNameWithoutExtension(plan.Input),textures,displayInfo=plan.DisplayInfo,modelJson }));
+            string? displayInfo = File.Exists(plan.DisplayInfo) ? plan.DisplayInfo : null;
+            File.WriteAllText(job,JsonSerializer.Serialize(new { input=plan.Input,output=staged,name=Path.GetFileNameWithoutExtension(plan.Input),textures,displayInfo,modelJson }));
             var psi=new ProcessStartInfo(engine){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
             psi.ArgumentList.Add(job);
             using var process=Process.Start(psi)??throw new IOException("Could not start the recovery engine.");
@@ -262,8 +263,10 @@ public static class Recovery
             report.AppendLine("Display names restored from CDI: "+s.GetProperty("restoredNames"));
             report.AppendLine("Native physics setups restored: "+enrichment.PhysicsSettings);
             report.AppendLine("Native parameter folders restored (excluding root): "+enrichment.ParameterGroups);
-            report.AppendLine("Inferred linked parameter pairs: "+enrichment.LinkedPairs.Count+(plan.InferParameterLinks?"":" (option disabled)"));
-            foreach(var pair in enrichment.LinkedPairs)report.AppendLine("INFERRED LINK: "+pair);
+            string linkSource = enrichment.LinksFromCdi ? "CDI" : "Inferred";
+            report.AppendLine($"{linkSource} linked parameter pairs: {enrichment.LinkedPairs.Count}"+
+                (enrichment.LinksFromCdi || plan.InferParameterLinks ? "" : " (option disabled)"));
+            foreach(var pair in enrichment.LinkedPairs)report.AppendLine(linkSource.ToUpperInvariant()+" LINK: "+pair);
             foreach(var note in enrichment.Notes.Concat(supplemental))report.AppendLine(note);
             report.AppendLine().AppendLine("EDITOR IMPORT PACKAGE (inside recovery ZIP: editor-import/)");
             report.AppendLine($"Expression snapshots: {companions.Expressions}; import-ready motions: {companions.Motions}; pose visibility previews: {companions.Poses}.");
@@ -299,7 +302,7 @@ public static class Recovery
             foreach(var suffix in new[]{".physics3.json",".exp3.json",".motion3.json",".pose3.json",".userdata3.json"})
                 if(!assets.Any(f=>f.EndsWith(suffix,StringComparison.OrdinalIgnoreCase)))
                     report.AppendLine("NOT PROVIDED: "+suffix+" — no matching companion data found; it may never have existed for this model.");
-            if(plan.DisplayInfo==null)report.AppendLine("No CDI display-info file: friendly parameter/part names were unavailable; runtime IDs are used.");
+            if(displayInfo==null)report.AppendLine("No CDI display-info file: friendly parameter/part names were unavailable; runtime IDs are used.");
             report.AppendLine().AppendLine("PRESERVED AS FILES, NOT RESTORED AS NATIVE EDITOR SETTINGS");
             report.AppendLine("The recovery ZIP preserves the original MOC3, supplied textures, detected companion files, and the recovered runtime JSON. It can be opened with Windows Explorer.");
             report.AppendLine("Original companions remain preserved. Expressions and pose groups additionally produce importable approximations; existing motions are checked and prepared for Editor import. Native controllers and animation scenes are not rebuilt. Physics setups and parameter groups are now imported when their companion data is valid; see counts and warnings above.");

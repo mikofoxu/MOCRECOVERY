@@ -28,7 +28,7 @@ public sealed class MainWindow : Form
     private readonly Label progressPercent=new(){Text="0%",AutoSize=true,Visible=false,Anchor=AnchorStyles.Left,Margin=new Padding(10,0,0,0)};
     private readonly CheckBox inferDeformerNames=new(){Text="Infer mesh and deformer names (experimental)",Checked=true,AutoSize=true};
     private readonly CheckBox buildPsd=new(){Text="Build layered working PSD (experimental)",AutoSize=true};
-    private readonly CheckBox inferLinks=new(){Text="Rebuild linked parameter grids (inferred)",Checked=true,AutoSize=true};
+    private readonly CheckBox inferLinks=new(){Text="Infer parameter links when CDI links are unavailable",Checked=true,AutoSize=true};
     private readonly Button selectPsd=new(){Text="Add PSD files…",AutoSize=true};
     private readonly Button clearPsd=new(){Text="Clear PSDs",AutoSize=true};
     private readonly ListView psdList = new()
@@ -86,7 +86,7 @@ public sealed class MainWindow : Form
         AutoScaleDimensions=new SizeF(96F,96F);
         AutoScaleMode=AutoScaleMode.Dpi;
         Font=new Font("Segoe UI",10F);
-        Text="MOC3 Recovery 2.0.5";
+        Text="MOC3 Recovery 2.0.6";
         ClientSize=new Size(960,870);
         MinimumSize=new Size(780,700);
         StartPosition=FormStartPosition.CenterScreen;

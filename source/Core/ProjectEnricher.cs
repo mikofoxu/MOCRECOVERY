@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using System.Globalization;
 namespace MocRecovery;
-public sealed record Enrichment(int PhysicsSettings,int ParameterGroups,List<string> Notes,List<string> LinkedPairs);
+public sealed record Enrichment(int PhysicsSettings,int ParameterGroups,List<string> Notes,List<string> LinkedPairs,bool LinksFromCdi);
 public static class ProjectEnricher
 {
     static XAttribute N(string n)=>new("xs.n",n);
@@ -26,14 +26,16 @@ public static class ProjectEnricher
         var sdkTarget=SdkTarget.Apply(doc,plan.Input);
         var notes=new List<string>{"SDK/Cubism compatibility target restored from MOC3: "+sdkTarget+". This does not identify the original Editor build or prove full feature equivalence."};int physics=0,groups=0;
         notes.Add(DeformerNames.Apply(doc,plan.Input));
-        if(plan.DisplayInfo!=null)
+        Dictionary<string,string>? cdiLinks=null;
+        if(plan.DisplayInfo!=null && File.Exists(plan.DisplayInfo))
         {
             try
             {
                 using var cdi=JsonDocument.Parse(File.ReadAllBytes(plan.DisplayInfo));
+                cdiLinks=ReadCombinedParameters(cdi.RootElement,notes);
                 groups=AddGroups(doc,model,parameters,cdi.RootElement);
             }
-            catch(Exception e) when(e is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException or ArgumentException)
+            catch(Exception e) when(e is IOException or JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException or ArgumentException)
             {notes.Add("PARAMETER GROUPS NOT RESTORED: "+e.Message);}
         }
         var path=plan.PhysicsInfo;
@@ -89,14 +91,18 @@ public static class ProjectEnricher
             using var fallback = JsonDocument.Parse("""{"ParameterGroups":[],"Parameters":[]}""");
             AddGroups(doc, model, parameters, fallback.RootElement);
         }
-        var links=plan.InferParameterLinks ? InferLinks(doc,parameters,entries["moc2cmo.model.json"]) : new List<string>();
-        if(plan.InferParameterLinks)notes.Add("Linked parameter controls are inferred from adjacent parameters sharing a two-axis keyform grid. Original Editor linking choices are not stored in MOC3; additional or missing links are possible.");
+        var links = cdiLinks != null
+            ? ApplyLinks(doc, parameters, (first, second) => cdiLinks.GetValueOrDefault(first) == second,
+                cdiLinks.Keys, notes)
+            : plan.InferParameterLinks ? InferLinks(doc,parameters,entries["moc2cmo.model.json"]) : new List<string>();
+        if(cdiLinks == null && plan.InferParameterLinks)
+            notes.Add("Linked parameter controls are inferred from adjacent parameters sharing a two-axis keyform grid.");
         Validate(doc);
         using var ms=new MemoryStream();
         using(var writer=System.Xml.XmlWriter.Create(ms,new System.Xml.XmlWriterSettings{Encoding=new UTF8Encoding(false),Indent=true,CloseOutput=false}))doc.Save(writer);
         entries["main.xml"]=ms.ToArray();
         CaffArchive.Write(archivePath,entries);
-        return new(physics,groups,notes,links);
+        return new(physics,groups,notes,links,cdiLinks != null);
     }
     static void AddPhysicsViewer(XDocument doc,XElement model,Dictionary<string,string> parameterGuids)
     {
@@ -163,6 +169,38 @@ public static class ProjectEnricher
         if(!doc.Nodes().OfType<XProcessingInstruction>().Any(p=>p.Target=="version"&&p.Data.StartsWith("CParameterGroup:")))doc.Root!.AddBeforeSelf(new XProcessingInstruction("version","CParameterGroup:3"));
         return groups.Count;
     }
+    static Dictionary<string,string>? ReadCombinedParameters(JsonElement cdi, List<string> notes)
+    {
+        if (!cdi.TryGetProperty("CombinedParameters", out var entries)) return null;
+        if (entries.ValueKind != JsonValueKind.Array)
+        {
+            notes.Add("Invalid CDI CombinedParameters field. Using the configured inference option.");
+            return null;
+        }
+        var pairs = new Dictionary<string,string>(StringComparer.Ordinal);
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in entries.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Array || entry.GetArrayLength() != 2 ||
+                entry[0].ValueKind != JsonValueKind.String || entry[1].ValueKind != JsonValueKind.String)
+            {
+                notes.Add("Skipped malformed CDI parameter pair: " + entry.GetRawText());
+                continue;
+            }
+            string first = entry[0].GetString()!, second = entry[1].GetString()!;
+            if (string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second) ||
+                first == second || used.Contains(first) || used.Contains(second))
+            {
+                notes.Add($"Skipped invalid or overlapping CDI parameter pair: {first} + {second}.");
+                continue;
+            }
+            pairs.Add(first, second);
+            used.Add(first);
+            used.Add(second);
+        }
+        return pairs;
+    }
+
     static List<string> InferLinks(XDocument doc,Dictionary<string,XElement> parameters,byte[] runtime)
     {
         using var data=JsonDocument.Parse(runtime);
@@ -177,6 +215,12 @@ public static class ProjectEnricher
             if(a<0||b<0||a>=paramIds.Length||b>=paramIds.Length||a==b)continue;
             candidates.Add(Pair(paramIds[a],paramIds[b]));
         }
+        return ApplyLinks(doc, parameters, (first, second) => candidates.Contains(Pair(first, second)));
+    }
+
+    static List<string> ApplyLinks(XDocument doc, Dictionary<string,XElement> parameters,
+        Func<string,string,bool> isPair, IEnumerable<string>? requested = null, List<string>? notes = null)
+    {
         var byGuid=parameters.ToDictionary(p=>(string)p.Value.Element("CParameterGuid")!.Attribute("xs.ref")!,p=>p.Key);
         var sequences=new List<string?[]>();
         foreach(var g in doc.Descendants("CParameterGroup").Where(g=>g.HasElements))
@@ -195,12 +239,15 @@ public static class ProjectEnricher
         for(int i=0;i+1<sequence.Length;i++)
         {
             string? a=sequence[i],b=sequence[i+1];
-            if(a==null||b==null||used.Contains(a)||used.Contains(b)||!candidates.Contains(Pair(a,b)))continue;
+            if(a==null||b==null||used.Contains(a)||used.Contains(b)||!isPair(a,b))continue;
             parameters[a].Elements("b").Single(e=>(string?)e.Attribute("xs.n")=="combined").Value="true";
             used.Add(a);used.Add(b);
             string Label(string id)=>parameters[id].Elements("s").FirstOrDefault(e=>(string?)e.Attribute("xs.n")=="name")?.Value??id;
             linked.Add($"{Label(a)} [{a}] + {Label(b)} [{b}]");i++;
         }
+        if (requested != null)
+            foreach (string id in requested.Where(id => !used.Contains(id)))
+                notes!.Add($"Could not restore CDI parameter pair starting at {id}. Both parameters must exist and be consecutive in the same group.");
         return linked;
     }
     public static void Validate(XDocument doc)

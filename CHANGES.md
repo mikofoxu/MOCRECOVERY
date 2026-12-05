@@ -1,3 +1,8 @@
+# MocRecovery 2.0.5
+
+- Add **Expand All** and **Collapse All** to the Parameter hierarchy tab.
+- Add **Export .txt…** to save the entire hierarchy, including collapsed branches, as indented UTF-8 text.
+
 # MocRecovery 2.0.4
 
 - Infer display names for generic warp and rotation deformers using controlled artwork, recovered Part names, and parameter bindings. Record the evidence in the recovery report and preserve runtime IDs.

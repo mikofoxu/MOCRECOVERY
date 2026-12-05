@@ -1,6 +1,6 @@
-# MOC3 Recovery for Windows — 2.0.4
+# MOC3 Recovery for Windows — 2.0.5
 
-After recovery, open **Parameter hierarchy** to expand a slider and inspect its directly bound objects, owning Parts, parent deformers, and key values. With **Infer mesh and deformer names** enabled, recognizable artwork and parameter bindings can suggest deformer display names. The recovery report records the evidence for each rename.
+After recovery, open **Parameter hierarchy** to expand a slider and inspect its directly bound objects, owning Parts, parent deformers, and key values. Use **Expand All** or **Collapse All** to change the entire tree at once. **Export .txt…** saves the full hierarchy as indented UTF-8 text, including collapsed branches. With **Infer mesh and deformer names** enabled, recognizable artwork and parameter bindings can suggest deformer display names. The recovery report records the evidence for each rename.
 
 Select **Build layered working PSD (experimental)** before conversion to save a new .working.psd beside the .cmo3. Each available ArtMesh is sampled from its atlas into default-pose canvas coordinates and organized by recovered Part. Mesh opacity is editable. Missing textures and meshes outside the canvas are listed in the report. The working document uses normal blending and Part stacking; dynamic clipping, inherited opacity, effects and original PSD structure are not recreated. Large canvases require additional RAM and disk space.
 

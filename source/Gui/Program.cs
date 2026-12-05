@@ -86,7 +86,7 @@ public sealed class MainWindow : Form
         AutoScaleDimensions=new SizeF(96F,96F);
         AutoScaleMode=AutoScaleMode.Dpi;
         Font=new Font("Segoe UI",10F);
-        Text="MOC3 Recovery 2.0.4";
+        Text="MOC3 Recovery 2.0.5";
         ClientSize=new Size(960,870);
         MinimumSize=new Size(780,700);
         StartPosition=FormStartPosition.CenterScreen;
@@ -141,7 +141,10 @@ public sealed class MainWindow : Form
         textures.IntegralHeight=false;textures.Margin=new Padding(0,0,0,8);
         layout.Controls.Add(textures,0,3);
 
-        foreach(var button in new[]{browse,chooseOutput,selectTextures,clearTextures,up,down,convert,cancel,openFolder,selectPsd,removePsd,clearPsd,copyFullReport})
+        var expandParameters = new Button { Text = "Expand All" };
+        var collapseParameters = new Button { Text = "Collapse All" };
+        var exportParameters = new Button { Text = "Export .txt…" };
+        foreach(var button in new[]{expandParameters,collapseParameters,exportParameters,browse,chooseOutput,selectTextures,clearTextures,up,down,convert,cancel,openFolder,selectPsd,removePsd,clearPsd,copyFullReport})
         {
             button.AutoSize=true;button.AutoSizeMode=AutoSizeMode.GrowAndShrink;
             button.Padding=new Padding(12,6,12,6);
@@ -204,7 +207,16 @@ public sealed class MainWindow : Form
         viewport.Controls.Add(layout);
         recoveryPage.Controls.Add(viewport);
         tabs.TabPages.Add(recoveryPage);
-        parameterPage.Controls.Add(parameterTree);
+        var parameterLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        parameterLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        parameterLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        parameterLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        parameterLayout.Controls.Add(ButtonRow(expandParameters, collapseParameters, exportParameters), 0, 0);
+        parameterLayout.Controls.Add(parameterTree, 0, 1);
+        parameterPage.Controls.Add(parameterLayout);
+        expandParameters.Click += (_, _) => parameterTree.ExpandAll();
+        collapseParameters.Click += (_, _) => parameterTree.CollapseAll();
+        exportParameters.Click += (_, _) => ExportParameterHierarchy();
         BuildReportPage(texturePage, textureGrid, textureSummary, "Texture mapping accuracy", TextureReportData.Explanation,
             ["ArtMesh", "Before (%)", "Vertices in tolerance after", "After (%)", "Worst before (px)", "Worst after (px)", "Reason"],
             ["Before (%)", "Vertices in tolerance after", "After (%)", "Worst before (px)", "Worst after (px)"]);
@@ -409,6 +421,47 @@ public sealed class MainWindow : Form
         finally
         {
             parameterTree.EndUpdate();
+        }
+    }
+
+    private void ExportParameterHierarchy()
+    {
+        if (plan == null || parameterTree.Nodes.Count == 0) return;
+        string modelName = Path.GetFileNameWithoutExtension(plan.Input);
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Export parameter hierarchy",
+            FileName = modelName + ".parameter-hierarchy.txt",
+            InitialDirectory = outputFolder,
+            Filter = "Text files (*.txt)|*.txt",
+            DefaultExt = "txt",
+            AddExtension = true,
+            OverwritePrompt = true
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        try
+        {
+            using var writer = new StreamWriter(dialog.FileName, append: false, encoding: System.Text.Encoding.UTF8);
+            writer.WriteLine($"Parameter hierarchy for {modelName}");
+            writer.WriteLine();
+            WriteParameterNodes(writer, parameterTree.Nodes, 0);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, e.Message, "Unable to export parameter hierarchy",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static void WriteParameterNodes(TextWriter writer, TreeNodeCollection nodes, int depth)
+    {
+        string indent = new(' ', depth * 2);
+        foreach (TreeNode node in nodes)
+        {
+            writer.Write(indent);
+            writer.WriteLine(node.Text);
+            WriteParameterNodes(writer, node.Nodes, depth + 1);
         }
     }
 

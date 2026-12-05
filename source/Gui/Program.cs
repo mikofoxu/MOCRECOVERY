@@ -28,7 +28,7 @@ public sealed class MainWindow : Form
     private readonly Label progressPercent=new(){Text="0%",AutoSize=true,Visible=false,Anchor=AnchorStyles.Left,Margin=new Padding(10,0,0,0)};
     private readonly CheckBox inferDeformerNames=new(){Text="Infer mesh and deformer names (experimental)",Checked=true,AutoSize=true};
     private readonly CheckBox buildPsd=new(){Text="Build layered working PSD (experimental)",AutoSize=true};
-    private readonly CheckBox inferLinks=new(){Text="Rebuild linked parameter grids (inferred)",Checked=true,AutoSize=true};
+    private readonly CheckBox inferLinks=new(){Text="Infer parameter links when CDI links are unavailable",Checked=true,AutoSize=true};
     private readonly Button selectPsd=new(){Text="Add PSD files…",AutoSize=true};
     private readonly Button clearPsd=new(){Text="Clear PSDs",AutoSize=true};
     private readonly ListView psdList = new()
@@ -43,6 +43,11 @@ public sealed class MainWindow : Form
     private readonly TabPage artworkPage = new("Artwork") { Padding = new Padding(12) };
     private readonly DataGridView artworkGrid = CreateReportGrid("Editable artwork by ArtMesh");
     private readonly Label artworkSummary = new() { AutoSize = true, Dock = DockStyle.Fill };
+    private readonly TabPage parameterPage = new("Parameter hierarchy") { Padding = new Padding(12) };
+    private readonly TreeView parameterTree = new()
+    {
+        Dock = DockStyle.Fill, ShowNodeToolTips = true, AccessibleName = "Recovered parameter hierarchy"
+    };
     private readonly TabPage physicsPage = new("Physics") { Padding = new Padding(12) };
     private readonly Label physicsSummary = new() { AutoSize = true, Dock = DockStyle.Fill };
     private readonly DataGridView physicsGrid = CreateReportGrid("Applied physics");
@@ -81,7 +86,7 @@ public sealed class MainWindow : Form
         AutoScaleDimensions=new SizeF(96F,96F);
         AutoScaleMode=AutoScaleMode.Dpi;
         Font=new Font("Segoe UI",10F);
-        Text="MOC3 Recovery 2.0.3";
+        Text="MOC3 Recovery 2.0.6";
         ClientSize=new Size(960,870);
         MinimumSize=new Size(780,700);
         StartPosition=FormStartPosition.CenterScreen;
@@ -136,7 +141,10 @@ public sealed class MainWindow : Form
         textures.IntegralHeight=false;textures.Margin=new Padding(0,0,0,8);
         layout.Controls.Add(textures,0,3);
 
-        foreach(var button in new[]{browse,chooseOutput,selectTextures,clearTextures,up,down,convert,cancel,openFolder,selectPsd,removePsd,clearPsd,copyFullReport})
+        var expandParameters = new Button { Text = "Expand All" };
+        var collapseParameters = new Button { Text = "Collapse All" };
+        var exportParameters = new Button { Text = "Export .txt…" };
+        foreach(var button in new[]{expandParameters,collapseParameters,exportParameters,browse,chooseOutput,selectTextures,clearTextures,up,down,convert,cancel,openFolder,selectPsd,removePsd,clearPsd,copyFullReport})
         {
             button.AutoSize=true;button.AutoSizeMode=AutoSizeMode.GrowAndShrink;
             button.Padding=new Padding(12,6,12,6);
@@ -199,6 +207,16 @@ public sealed class MainWindow : Form
         viewport.Controls.Add(layout);
         recoveryPage.Controls.Add(viewport);
         tabs.TabPages.Add(recoveryPage);
+        var parameterLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        parameterLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        parameterLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        parameterLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        parameterLayout.Controls.Add(ButtonRow(expandParameters, collapseParameters, exportParameters), 0, 0);
+        parameterLayout.Controls.Add(parameterTree, 0, 1);
+        parameterPage.Controls.Add(parameterLayout);
+        expandParameters.Click += (_, _) => parameterTree.ExpandAll();
+        collapseParameters.Click += (_, _) => parameterTree.CollapseAll();
+        exportParameters.Click += (_, _) => ExportParameterHierarchy();
         BuildReportPage(texturePage, textureGrid, textureSummary, "Texture mapping accuracy", TextureReportData.Explanation,
             ["ArtMesh", "Before (%)", "Vertices in tolerance after", "After (%)", "Worst before (px)", "Worst after (px)", "Reason"],
             ["Before (%)", "Vertices in tolerance after", "After (%)", "Worst before (px)", "Worst after (px)"]);
@@ -305,6 +323,8 @@ public sealed class MainWindow : Form
 
     private void ResetReportTab()
     {
+        tabs.TabPages.Remove(parameterPage);
+        parameterTree.Nodes.Clear();
         tabs.TabPages.Remove(artworkPage);
         artworkGrid.Rows.Clear();
         artworkSummary.Text = "";
@@ -357,9 +377,92 @@ public sealed class MainWindow : Form
                 row.Scale, row.Vertex, row.Reflect, row.Details);
         physicsGrid.ClearSelection();
         tabs.TabPages.Add(physicsPage);
+        ShowParameterHierarchy(completed.Parameters);
+        tabs.TabPages.Add(parameterPage);
         tabs.SelectedTab = reportPage;
         fullReport.Select(0, 0);
         fullReport.ScrollToCaret();
+    }
+
+    private void ShowParameterHierarchy(IReadOnlyList<ParameterNode> parameters)
+    {
+        static string Display(string name, string id) =>
+            string.IsNullOrWhiteSpace(name) || name == id ? id : $"{name} [{id}]";
+
+        parameterTree.BeginUpdate();
+        try
+        {
+            if (parameters.Count == 0) parameterTree.Nodes.Add("No recovered parameters");
+            foreach (var parameter in parameters)
+            {
+                var root = parameterTree.Nodes.Add(Display(parameter.Name, parameter.Id));
+                foreach (var part in parameter.Targets.GroupBy(target => target.PartPath))
+                {
+                    var partNode = root.Nodes.Add(string.IsNullOrEmpty(part.Key) ? "Model root" : part.Key);
+                    foreach (var chain in part.GroupBy(target => target.DeformerPath))
+                    {
+                        var owner = string.IsNullOrEmpty(chain.Key) ? partNode : partNode.Nodes.Add(chain.Key);
+                        foreach (var target in chain.GroupBy(t => (t.Id, t.Name, t.Kind)))
+                        {
+                            var node = owner.Nodes.Add($"{Display(target.Key.Name, target.Key.Id)} ({target.Key.Kind})");
+                            foreach (var binding in target)
+                            {
+                                string keys = binding.Keys.Count == 0 ? binding.Binding :
+                                    binding.Binding + " · " + string.Join(", ", binding.Keys);
+                                node.Nodes.Add(keys);
+                            }
+                            node.ToolTipText = string.Join(Environment.NewLine, node.Nodes.Cast<TreeNode>().Select(n => n.Text));
+                        }
+                    }
+                }
+                if (root.Nodes.Count == 0) root.Nodes.Add("No direct keyform or blend-shape bindings");
+            }
+        }
+        finally
+        {
+            parameterTree.EndUpdate();
+        }
+    }
+
+    private void ExportParameterHierarchy()
+    {
+        if (plan == null || parameterTree.Nodes.Count == 0) return;
+        string modelName = Path.GetFileNameWithoutExtension(plan.Input);
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Export parameter hierarchy",
+            FileName = modelName + ".parameter-hierarchy.txt",
+            InitialDirectory = outputFolder,
+            Filter = "Text files (*.txt)|*.txt",
+            DefaultExt = "txt",
+            AddExtension = true,
+            OverwritePrompt = true
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        try
+        {
+            using var writer = new StreamWriter(dialog.FileName, append: false, encoding: System.Text.Encoding.UTF8);
+            writer.WriteLine($"Parameter hierarchy for {modelName}");
+            writer.WriteLine();
+            WriteParameterNodes(writer, parameterTree.Nodes, 0);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, e.Message, "Unable to export parameter hierarchy",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static void WriteParameterNodes(TextWriter writer, TreeNodeCollection nodes, int depth)
+    {
+        string indent = new(' ', depth * 2);
+        foreach (TreeNode node in nodes)
+        {
+            writer.Write(indent);
+            writer.WriteLine(node.Text);
+            WriteParameterNodes(writer, node.Nodes, depth + 1);
+        }
     }
 
     private void ShowWarnings()

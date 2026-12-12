@@ -20,7 +20,7 @@ public static class PsdImporter
     }
     internal static string Normalize(string s)=>s.EndsWith(".png",StringComparison.OrdinalIgnoreCase)?s[..^4].Trim().ToLowerInvariant():s.Trim().ToLowerInvariant();
     internal static PsdImportResult Import(XDocument doc,Dictionary<string,byte[]> entries,string psdPath,string exportDirectory,
-        bool matchArtwork,IReadOnlyList<string>? textures,Action<string>? update,bool relinkTextures,Action<int>? progress,PsdBatchMatches? batch,int ordinal)
+        bool matchArtwork,IReadOnlyList<string>? textures,Action<string>? update,bool relinkTextures,Action<int>? progress,PsdBatchMatches? batch,int ordinal,JsonElement runtime=default)
     {
         matchArtwork|=relinkTextures;
         using var psd=new PsdReader(psdPath);
@@ -91,8 +91,9 @@ public static class PsdImporter
         {
             progress?.Invoke(68);
             update?.Invoke("Comparing PSD artwork with texture-atlas meshes…");
-            using var model=JsonDocument.Parse(entries["moc2cmo.model.json"]);
-            var results=batch?.Results[ordinal]??PsdArtworkMatcher.Match(model.RootElement,textures??Array.Empty<string>(),artworkCandidates,notes);
+            using var model=runtime.ValueKind == JsonValueKind.Undefined ? JsonDocument.Parse(entries["moc2cmo.model.json"]) : null;
+            var modelRoot=model?.RootElement ?? runtime;
+            var results=batch?.Results[ordinal]??PsdArtworkMatcher.Match(modelRoot,textures??Array.Empty<string>(),artworkCandidates,notes);
             foreach(var result in results)
             {
                 if(result.Status.StartsWith("Accepted",StringComparison.Ordinal))
@@ -110,7 +111,7 @@ public static class PsdImporter
                 update?.Invoke("Verifying experimental PSD texture-source alignment…");
                 int started=0,total=results.Count(r=>r.Status.StartsWith("Accepted"));
                 void LinkUpdate(string message){update?.Invoke(message);progress?.Invoke(78+(started++)*18/Math.Max(1,total));}
-                var relinks=PsdTextureRelinker.Apply(doc,model.RootElement,results,modelImages,entries,psd.Layers,textures??Array.Empty<string>(),LinkUpdate,prefix);
+                var relinks=PsdTextureRelinker.Apply(doc,modelRoot,results,modelImages,entries,psd.Layers,textures??Array.Empty<string>(),LinkUpdate,prefix);
                 acceptedLinks=relinks.Where(r=>r.SourceToAtlas!=null).ToList();
                 relinkedTextures=acceptedLinks.Count;
                 foreach(var group in relinks.Where(r=>r.Status.StartsWith("Relinked")).GroupBy(r=>r.LayerIndex!.Value))Field(modelImages[group.Key],"memo").Value="PSD source raster. Experimental source links: "+string.Join(", ",group.Select(r=>r.MeshId))+". Active atlas retained; alignment inferred.";

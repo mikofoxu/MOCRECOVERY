@@ -34,12 +34,15 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  let job:Value=serde_json::from_slice(&fs::read(&args[1])?)?;
  let input=job["input"].as_str().ok_or("missing input")?;
  let output=job["output"].as_str().ok_or("missing output")?;
- let bytes=fs::read(input)?;let model=Moc3Model::parse(&bytes)?;
+ let model=Moc3Model::parse(&fs::read(input)?)?;
  let mut d=Decompiler::new();d.set_model_name(job["name"].as_str().unwrap_or("Recovered Model"));
  for t in job["textures"].as_array().ok_or("missing texture list")? {
   d.push_texture(Texture::from_png(fs::read(t.as_str().ok_or("invalid texture")?)?)?);
  }
- let mut p=d.decompile_project(&bytes)?;
+ let mut p=d.decompile_parsed_project(&model)?;
+ let required=model.art_meshes().iter().map(|m|m.texture_index()+1).max().unwrap_or(0);
+ let summary=json!({"parameters":model.parameters().len(),"deformers":model.deformers().len(),"meshes":model.art_meshes().len(),"parts":model.parts().len(),"glues":model.glues().len(),"requiredTextures":required});
+ drop(model);
  let mut names=0;let mut warnings=Vec::<String>::new();
  if let Some(path)=job["displayInfo"].as_str(){
   match fs::read(path).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()) {
@@ -52,10 +55,12 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
    },None=>warnings.push("Display-info JSON could not be parsed; original bytes are preserved in the recovery ZIP.".into())
   }
  }
- p.validate_xml()?;p.write_to(output)?;
- let data=serde_json::to_vec_pretty(&model)?;
- fs::write(job["modelJson"].as_str().ok_or("missing modelJson")?,data)?;
- let required=model.art_meshes().iter().map(|m|m.texture_index()+1).max().unwrap_or(0);
- println!("{}",json!({"parameters":model.parameters().len(),"deformers":model.deformers().len(),"meshes":model.art_meshes().len(),"parts":model.parts().len(),"glues":model.glues().len(),"requiredTextures":required,"restoredNames":names,"warnings":warnings}));
+ p.write_to(output)?;
+ let runtime=p.resource("moc2cmo.model.json").ok_or("missing runtime model resource")?;
+ fs::write(job["modelJson"].as_str().ok_or("missing modelJson")?,runtime)?;
+ let mut summary=summary;
+ summary["restoredNames"]=json!(names);
+ summary["warnings"]=json!(warnings);
+ println!("{summary}");
  Ok(())
 }

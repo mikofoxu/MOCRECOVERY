@@ -1,4 +1,4 @@
-use std::io::{Cursor, Write};
+use std::{borrow::Cow, io::{Cursor, Write}};
 
 use byteorder::{BigEndian, WriteBytesExt};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
@@ -12,22 +12,25 @@ const FORMAT_ID: &[u8; 4] = b"----";
 const NO_PREVIEW: u8 = 127;
 
 pub(crate) fn encode_archive(entries: Vec<ArchiveEntry>, key: i32) -> Result<Vec<u8>> {
-    let mut entries = entries
-        .into_iter()
-        .map(|entry| {
-            let bytes = match entry.compression {
-                Compression::Raw => entry.bytes,
-                Compression::Fast => zip_contents(&entry.bytes)?,
-            };
-            Ok(StoredEntry {
-                path: entry.path,
-                tag: entry.tag,
-                bytes,
-                compression: entry.compression,
-                position_patch: 0,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut output = Vec::new();
+    write_archive(entries.iter().map(|entry| (
+        entry.path.as_str(), entry.tag.as_str(), entry.bytes.as_slice(), entry.compression
+    )), key, &mut output)?;
+    Ok(output)
+}
+
+pub(crate) fn write_archive<'a>(
+    entries: impl IntoIterator<Item = (&'a str, &'a str, &'a [u8], Compression)>,
+    key: i32,
+    mut output: impl Write,
+) -> Result<()> {
+    let mut entries = entries.into_iter().map(|(path, tag, bytes, compression)| {
+        let bytes = match compression {
+            Compression::Raw => Cow::Borrowed(bytes),
+            Compression::Fast => Cow::Owned(zip_contents(bytes)?),
+        };
+        Ok(StoredEntry { path, tag, bytes, compression, position_patch: 0 })
+    }).collect::<Result<Vec<_>>>()?;
 
     let mut writer = CaffWriter::new();
     writer.bytes(MAGIC, 0);
@@ -49,8 +52,8 @@ pub(crate) fn encode_archive(entries: Vec<ArchiveEntry>, key: i32) -> Result<Vec
     let entry_count = i32::try_from(entries.len()).map_err(|_| invalid("too many entries"))?;
     writer.i32(entry_count, key);
     for entry in &mut entries {
-        writer.string(&entry.path, key)?;
-        writer.string(&entry.tag, key)?;
+        writer.string(entry.path, key)?;
+        writer.string(entry.tag, key)?;
         entry.position_patch = writer.position();
         writer.i64(0, key);
         let size = i32::try_from(entry.bytes.len()).map_err(|_| invalid("entry is too large"))?;
@@ -60,19 +63,29 @@ pub(crate) fn encode_archive(entries: Vec<ArchiveEntry>, key: i32) -> Result<Vec
         writer.zeros(8);
     }
 
+    let mut start = writer.position();
     for entry in &entries {
-        let start = writer.position();
         writer.patch_i64(entry.position_patch, start as i64, key);
-        writer.bytes(&entry.bytes, key);
+        start += entry.bytes.len();
     }
-    writer.bytes(&[98, 99], 0);
-    Ok(writer.finish())
+    let io_error = |error| invalid(format!("archive write failed: {error}"));
+    output.write_all(&writer.finish()).map_err(io_error)?;
+    let mut buffer = [0; 65536];
+    for entry in &entries {
+        for chunk in entry.bytes.chunks(buffer.len()) {
+            for (destination, source) in buffer.iter_mut().zip(chunk) {
+                *destination = *source ^ key as u8;
+            }
+            output.write_all(&buffer[..chunk.len()]).map_err(io_error)?;
+        }
+    }
+    output.write_all(&[98, 99]).map_err(io_error)
 }
 
-struct StoredEntry {
-    path: String,
-    tag: String,
-    bytes: Vec<u8>,
+struct StoredEntry<'a> {
+    path: &'a str,
+    tag: &'a str,
+    bytes: Cow<'a, [u8]>,
     compression: Compression,
     position_patch: usize,
 }

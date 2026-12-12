@@ -8,12 +8,31 @@ public static class RecoveryValidator
 {
     static string? Name(XElement e)=>(string?)e.Attribute("xs.n");
     static double N(JsonElement e)=>CompanionExporter.Number(e);
-    static double[] Array(XElement e)=>e.Value.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries).Select(s=>double.Parse(s,CultureInfo.InvariantCulture)).ToArray();
+    internal static double[] Numbers(XElement element)
+    {
+        var text = element.Value.AsSpan();
+        int capacity = Math.Clamp((int?)element.Attribute("count") ?? 0, 0, text.Length);
+        var values = new List<double>(capacity);
+        for (int start = 0, end = 0; end <= text.Length; end++)
+        {
+            if (end < text.Length && !char.IsWhiteSpace(text[end])) continue;
+            if (end > start) values.Add(double.Parse(text[start..end], CultureInfo.InvariantCulture));
+            start = end + 1;
+        }
+        return values.ToArray();
+    }
     static bool Same(double a,double b)=>double.IsFinite(a)&&double.IsFinite(b)&&Math.Abs(a-b)<=Math.Max(0.00002,Math.Max(Math.Abs(a),Math.Abs(b))*0.000002);
     public static ValidationResult Validate(string archivePath,string destination,string? physicsPath=null)
     {
         var archive=CaffArchive.Read(archivePath);using var runtime=JsonDocument.Parse(archive["moc2cmo.model.json"]);var model=runtime.RootElement;
-        var xml=XDocument.Load(new MemoryStream(archive["main.xml"]));ProjectEnricher.Validate(xml);
+        var xml=XDocument.Load(new MemoryStream(archive["main.xml"]));
+        return Validate(xml, model, destination, physicsPath, default);
+    }
+
+    internal static ValidationResult Validate(XDocument xml, JsonElement model, string destination,
+        string? physicsPath, CancellationToken token)
+    {
+        ProjectEnricher.Validate(xml);
         var errors=new List<string>();var warnings=new List<string>();int formsChecked=0,samples=0;
         var meshes=model.GetProperty("art_meshes").EnumerateArray().ToArray();var bands=model.GetProperty("binding_bands").EnumerateArray().ToArray();
         var parameters=model.GetProperty("parameters").EnumerateArray().ToArray();
@@ -23,53 +42,64 @@ public static class RecoveryValidator
         var guids=sources.ToDictionary(p=>(string)p.Value.Descendants("CDrawableGuid").First(e=>Name(e)=="guid").Attribute("xs.ref")!,p=>p.Key);
         var canvas=model.GetProperty("canvas");double scale=N(canvas.GetProperty("pixels_per_unit"));var origin=canvas.GetProperty("origin").EnumerateArray().Select(N).ToArray();
         void Check(bool ok,string message){if(!ok)errors.Add(message);}
-        foreach(var mesh in meshes)
+        var results = new (int Forms, int Samples, List<string> Errors, List<string> Warnings)[meshes.Length];
+        Parallel.For(0, meshes.Length, new ParallelOptions
         {
+            MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 4),
+            CancellationToken = token
+        }, index =>
+        {
+            var mesh = meshes[index];
+            var meshErrors = new List<string>();
+            var meshWarnings = new List<string>();
+            int meshForms = 0, meshSamples = 0;
+            void CheckMesh(bool ok, string message) { if (!ok) meshErrors.Add(message); }
             string id=mesh.GetProperty("id").GetString()!;
             try
             {
-                if(!sources.TryGetValue(id,out var source)){errors.Add(id+": missing editor mesh.");continue;}
+                if(!sources.TryGetValue(id,out var source)){meshErrors.Add(id+": missing editor mesh.");return;}
                 var indices=mesh.GetProperty("triangle_indices").EnumerateArray().Select(e=>e.GetInt32()).ToArray();
                 var uv=mesh.GetProperty("uvs").EnumerateArray().SelectMany(e=>e.EnumerateArray().Select(N)).ToArray();
-                Check(indices.Length%3==0&&indices.All(i=>i>=0&&i<uv.Length/2),id+": invalid triangle indices.");
-                Check(Array(source.Elements("int-array").Single(e=>Name(e)=="indices")).SequenceEqual(indices.Select(i=>(double)i)),id+": editor triangle indices differ.");
-                var editorUv=Array(source.Elements("float-array").Single(e=>Name(e)=="uvs"));
-                Check(editorUv.Length==uv.Length&&editorUv.Zip(uv).All(p=>Same(p.First,p.Second)),id+": editor UVs differ.");
+                CheckMesh(indices.Length%3==0&&indices.All(i=>i>=0&&i<uv.Length/2),id+": invalid triangle indices.");
+                CheckMesh(Numbers(source.Elements("int-array").Single(e=>Name(e)=="indices")).SequenceEqual(indices.Select(i=>(double)i)),id+": editor triangle indices differ.");
+                var editorUv=Numbers(source.Elements("float-array").Single(e=>Name(e)=="uvs"));
+                CheckMesh(editorUv.Length==uv.Length&&editorUv.Zip(uv).All(p=>Same(p.First,p.Second)),id+": editor UVs differ.");
                 var masks=mesh.GetProperty("mask_drawable_indices").EnumerateArray().Select(e=>e.GetInt32()).ToArray();
-                Check(masks.All(i=>i>=0&&i<meshes.Length),id+": clipping target outside mesh table.");
+                CheckMesh(masks.All(i=>i>=0&&i<meshes.Length),id+": clipping target outside mesh table.");
                 var expectedMasks=masks.Where(i=>i>=0&&i<meshes.Length).Select(i=>meshes[i].GetProperty("id").GetString()!).ToArray();
                 var actualMasks=source.Descendants("carray_list").Single(e=>Name(e)=="clipGuidList").Elements().Select(e=>guids.GetValueOrDefault((string?)e.Attribute("xs.ref")??"","MISSING")).ToArray();
-                Check(expectedMasks.SequenceEqual(actualMasks),id+": editor clipping masks differ.");
+                CheckMesh(expectedMasks.SequenceEqual(actualMasks),id+": editor clipping masks differ.");
                 int flags=mesh.GetProperty("drawable_flags").GetInt32();
-                Check(source.Descendants("b").Single(e=>Name(e)=="invertClippingMask").Value==((flags&8)!=0?"true":"false"),id+": inverted clipping flag differs.");
-                Check(source.Elements("b").Single(e=>Name(e)=="culling").Value==((flags&4)==0?"true":"false"),id+": culling flag differs.");
+                CheckMesh(source.Descendants("b").Single(e=>Name(e)=="invertClippingMask").Value==((flags&8)!=0?"true":"false"),id+": inverted clipping flag differs.");
+                CheckMesh(source.Elements("b").Single(e=>Name(e)=="culling").Value==((flags&4)==0?"true":"false"),id+": culling flag differs.");
                 var forms=mesh.GetProperty("keyforms").EnumerateArray().ToArray();var morphIds=source.Descendants("KeyFormMorphTarget").Select(e=>(string)e.Element("CFormGuid")!.Attribute("xs.ref")!).ToHashSet();
                 var allForms=source.Elements().Single(e=>Name(e)=="keyforms").Elements("CArtMeshForm").ToArray();
                 var editorForms=allForms.Where(e=>!morphIds.Contains((string)e.Descendants("CFormGuid").Single().Attribute("xs.ref")!)).ToArray();
-                Check(allForms.Length==editorForms.Length+morphIds.Count,id+": missing or duplicate mesh morph forms.");
-                Check(forms.Length==editorForms.Length,id+": keyform count differs.");
+                CheckMesh(allForms.Length==editorForms.Length+morphIds.Count,id+": missing or duplicate mesh morph forms.");
+                CheckMesh(forms.Length==editorForms.Length,id+": keyform count differs.");
                 var pointSets=new List<double[]>();var editorSets=new List<double[]>();bool isCanvas=mesh.GetProperty("parent_deformer_index").ValueKind==JsonValueKind.Null;
                 for(int f=0;f<Math.Min(forms.Length,editorForms.Length);f++)
                 {
-                    formsChecked++;
+                    token.ThrowIfCancellationRequested();
+                    meshForms++;
                     var points=forms[f].GetProperty("positions").EnumerateArray().SelectMany(e=>e.EnumerateArray().Select(N)).ToArray();
-                    Check(points.Length==uv.Length,id+": keyform vertex count differs from UVs.");
+                    CheckMesh(points.Length==uv.Length,id+": keyform vertex count differs from UVs.");
                     if(isCanvas)for(int n=0;n<points.Length;n++)points[n]=points[n]*scale+origin[n%2];
-                    var ep=Array(editorForms[f].Elements("float-array").Single(e=>Name(e)=="positions"));
-                    Check(ep.Length==points.Length&&ep.Zip(points).All(p=>Same(p.First,p.Second)),id+$": keyform {f} positions differ.");
+                    var ep=Numbers(editorForms[f].Elements("float-array").Single(e=>Name(e)=="positions"));
+                    CheckMesh(ep.Length==points.Length&&ep.Zip(points).All(p=>Same(p.First,p.Second)),id+$": keyform {f} positions differ.");
                     var opacity=double.Parse(editorForms[f].Descendants("f").Single(e=>Name(e)=="opacity").Value,CultureInfo.InvariantCulture);
-                    Check(Same(opacity,N(forms[f].GetProperty("opacity"))),id+$": keyform {f} opacity differs.");
+                    CheckMesh(Same(opacity,N(forms[f].GetProperty("opacity"))),id+$": keyform {f} opacity differs.");
                     foreach(var (field,editorField) in new[]{("multiply_color","multiplyColor"),("screen_color","screenColor")})
                     {
                         var color=editorForms[f].Descendants("CFloatColor").Single(e=>Name(e)==editorField);
                         var actual=new[]{"red","green","blue"}.Select(n=>double.Parse((string)color.Attribute(n)!,CultureInfo.InvariantCulture)).ToArray();
                         var expectedColor=forms[f].GetProperty(field).EnumerateArray().Select(N).ToArray();
-                        Check(actual.Length==expectedColor.Length&&actual.Zip(expectedColor).All(p=>Same(p.First,p.Second)),id+$": keyform {f} {field} differs.");
+                        CheckMesh(actual.Length==expectedColor.Length&&actual.Zip(expectedColor).All(p=>Same(p.First,p.Second)),id+$": keyform {f} {field} differs.");
                     }
                     double order=N(forms[f].GetProperty("draw_order"));
                     double editorOrder=double.Parse(editorForms[f].Descendants("i").Single(e=>Name(e)=="drawOrder").Value,CultureInfo.InvariantCulture);
-                    Check(editorOrder==Math.Round(order,MidpointRounding.AwayFromZero),id+$": keyform {f} draw order differs.");
-                    if(Math.Abs(order-editorOrder)>0.00001)warnings.Add(id+$": fractional draw order {order} rounded to {editorOrder}. This may change ordering at ties.");
+                    CheckMesh(editorOrder==Math.Round(order,MidpointRounding.AwayFromZero),id+$": keyform {f} draw order differs.");
+                    if(Math.Abs(order-editorOrder)>0.00001)meshWarnings.Add(id+$": fractional draw order {order} rounded to {editorOrder}. This may change ordering at ties.");
                     pointSets.Add(points);editorSets.Add(ep);
                 }
                 var bi=mesh.GetProperty("binding_band_index");var axes=bi.ValueKind==JsonValueKind.Null?System.Array.Empty<JsonElement>():bands[bi.GetInt32()].GetProperty("bindings").EnumerateArray().ToArray();
@@ -77,31 +107,31 @@ public static class RecoveryValidator
                 foreach(var axis in axes)
                 {
                     var keys=axis.GetProperty("keys").EnumerateArray().Select(N).ToArray();int pi=axis.GetProperty("parameter_index").GetInt32();
-                    Check(pi>=0&&pi<parameters.Length,id+": invalid bound parameter.");
-                    Check(keys.Length>0&&keys.Zip(keys.Skip(1)).All(p=>p.First<p.Second),id+": parameter keys are not strictly increasing.");expected=checked(expected*Math.Max(1,keys.Length));
+                    CheckMesh(pi>=0&&pi<parameters.Length,id+": invalid bound parameter.");
+                    CheckMesh(keys.Length>0&&keys.Zip(keys.Skip(1)).All(p=>p.First<p.Second),id+": parameter keys are not strictly increasing.");expected=checked(expected*Math.Max(1,keys.Length));
                 }
-                Check(expected==forms.Length,id+": keyform grid size differs from axis product.");
+                CheckMesh(expected==forms.Length,id+": keyform grid size differs from axis product.");
                 var gridRef=source.Descendants("KeyformGridSource").Single(e=>e.Attribute("xs.ref")!=null);
                 var grid=objects[(string)gridRef.Attribute("xs.ref")!];
                 var bindings=grid.Elements("array_list").Single(e=>Name(e)=="keyformBindings").Elements().Select(e=>objects[(string)e.Attribute("xs.ref")!]).ToArray();
-                Check(bindings.Length==axes.Length,id+": emitted binding axis count differs.");
+                CheckMesh(bindings.Length==axes.Length,id+": emitted binding axis count differs.");
                 for(int axis=0;axis<Math.Min(bindings.Length,axes.Length);axis++)
                 {
                     string pg=(string)bindings[axis].Element("CParameterGuid")!.Attribute("xs.ref")!;
-                    Check(parameterGuids[pg]==parameters[axes[axis].GetProperty("parameter_index").GetInt32()].GetProperty("id").GetString(),id+": emitted binding parameter differs.");
+                    CheckMesh(parameterGuids[pg]==parameters[axes[axis].GetProperty("parameter_index").GetInt32()].GetProperty("id").GetString(),id+": emitted binding parameter differs.");
                     var ek=bindings[axis].Elements("array_list").Single(e=>Name(e)=="keys").Elements().Select(e=>double.Parse(e.Value,CultureInfo.InvariantCulture)).ToArray();
                     var rk=axes[axis].GetProperty("keys").EnumerateArray().Select(N).ToArray();
-                    Check(ek.Length==rk.Length&&ek.Zip(rk).All(p=>Same(p.First,p.Second)),id+": emitted binding keys differ.");
+                    CheckMesh(ek.Length==rk.Length&&ek.Zip(rk).All(p=>Same(p.First,p.Second)),id+": emitted binding keys differ.");
                 }
                 var gridForms=grid.Descendants("KeyformOnGrid").ToArray();
-                Check(gridForms.Length==editorForms.Length,id+": emitted grid form count differs.");
+                CheckMesh(gridForms.Length==editorForms.Length,id+": emitted grid form count differs.");
                 for(int f=0;f<Math.Min(gridForms.Length,editorForms.Length);f++)
                 {
-                    Check((string?)gridForms[f].Element("CFormGuid")?.Attribute("xs.ref")== (string?)editorForms[f].Descendants("CFormGuid").Single().Attribute("xs.ref"),id+": keyform grid mapping differs.");
+                    CheckMesh((string?)gridForms[f].Element("CFormGuid")?.Attribute("xs.ref")== (string?)editorForms[f].Descendants("CFormGuid").Single().Attribute("xs.ref"),id+": keyform grid mapping differs.");
                     var keys=gridForms[f].Descendants("KeyOnParameter").ToArray();int stride=1;
-                    Check(keys.Length==axes.Length,id+": grid key axis count differs.");
+                    CheckMesh(keys.Length==axes.Length,id+": grid key axis count differs.");
                     for(int a=0;a<Math.Min(keys.Length,axes.Length);a++)
-                    {int count=axes[a].GetProperty("keys").GetArrayLength();Check(int.Parse(keys[a].Element("i")!.Value)==(f/stride)%Math.Max(count,1),id+": grid key index differs.");stride=checked(stride*Math.Max(count,1));}
+                    {int count=axes[a].GetProperty("keys").GetArrayLength();CheckMesh(int.Parse(keys[a].Element("i")!.Value)==(f/stride)%Math.Max(count,1),id+": grid key index differs.");stride=checked(stride*Math.Max(count,1));}
                 }
 
                 // Independent tensor interpolation of decoded MOC data and emitted editor keyforms.
@@ -112,26 +142,34 @@ public static class RecoveryValidator
                     bool geometryWarning=false;
                     foreach(var values in tests)
                     {
-                        var weights=Weights(axes,values);var a=Blend(pointSets,weights,uv.Length);var b=Blend(editorSets,weights,uv.Length);samples++;
-                        Check(a.Zip(b).All(p=>Same(p.First,p.Second)),id+": sampled local interpolation differs.");
+                        var weights=Weights(axes,values);var a=Blend(pointSets,weights,uv.Length);var b=Blend(editorSets,weights,uv.Length);meshSamples++;
+                        CheckMesh(a.Zip(b).All(p=>Same(p.First,p.Second)),id+": sampled local interpolation differs.");
                         double Expected(string field)=>weights.Sum(w=>N(forms[w.Index].GetProperty(field))*w.Weight);
                         double Actual(string field)=>weights.Sum(w=>double.Parse(editorForms[w.Index].Descendants().Single(e=>Name(e)==field).Value,CultureInfo.InvariantCulture)*w.Weight);
-                        Check(Same(Expected("opacity"),Actual("opacity")),id+": sampled opacity differs.");
-                        if(Math.Abs(Expected("draw_order")-Actual("drawOrder"))>0.50002)errors.Add(id+": sampled draw order differs.");
+                        CheckMesh(Same(Expected("opacity"),Actual("opacity")),id+": sampled opacity differs.");
+                        if(Math.Abs(Expected("draw_order")-Actual("drawOrder"))>0.50002)meshErrors.Add(id+": sampled draw order differs.");
 
                         if(!geometryWarning&&indices.All(i=>i>=0&&i*2+1<a.Length))
                         for(int i=0;i+2<indices.Length;i+=3)
                         {
                             double Area(double[] p){int x=indices[i]*2,y=indices[i+1]*2,z=indices[i+2]*2;return (p[y]-p[x])*(p[z+1]-p[x+1])-(p[y+1]-p[x+1])*(p[z]-p[x]);}
-                            if(Area(a)*Area(pointSets[0])<0){warnings.Add(id+": sampled triangle reverses winding relative to first keyform; may be intentional. Review deformation/culling in Editor.");geometryWarning=true;break;}
+                            if(Area(a)*Area(pointSets[0])<0){meshWarnings.Add(id+": sampled triangle reverses winding relative to first keyform; may be intentional. Review deformation/culling in Editor.");geometryWarning=true;break;}
                         }
                     }
                 }
             }
             catch(Exception e) when(e is InvalidOperationException or KeyNotFoundException or IndexOutOfRangeException or InvalidDataException or FormatException or OverflowException or ArgumentException)
-            {errors.Add(id+": validation could not complete: "+e.Message);}
+            {meshErrors.Add(id+": validation could not complete: "+e.Message);}
+            finally { results[index] = (meshForms, meshSamples, meshErrors, meshWarnings); }
+        });
+        foreach (var meshResult in results)
+        {
+            formsChecked += meshResult.Forms;
+            samples += meshResult.Samples;
+            errors.AddRange(meshResult.Errors);
+            warnings.AddRange(meshResult.Warnings);
         }
-        var rig=RigChecks.Validate(model,xml,errors,warnings);
+        var rig=RigChecks.Validate(model,xml,errors,warnings,token);
         // Physics data is checked for finite values and valid particle references. No dynamics equivalence claim.
         foreach(var setup in xml.Descendants("CPhysicsSettingsSource").Where(e=>e.HasElements))
         {

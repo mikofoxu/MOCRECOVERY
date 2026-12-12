@@ -1,3 +1,9 @@
+# MocRecovery 2.1.2
+
+- Reduce peak extraction memory by reusing parsed rig data, writing archives in chunks, and keeping extracted atlas images on disk until they are embedded.
+- Run independent ArtMesh crops and local rig checks on up to four CPU threads while preserving output order.
+- Reuse pixel buffers when building the optional layered working PSD.
+
 # MocRecovery 2.1.1
 
 - Recover models whose parameter defaults fall outside an individual deformer’s keyed range. Default-pose reconstruction uses the nearest key on that grid while preserving the original parameter defaults and keyforms.

@@ -138,6 +138,14 @@ public static class Recovery
     }
     public static string NaturalKey(string s)=>Regex.Replace(s,@"\d+",m=>m.Value.PadLeft(12,'0'));
 
+    private static List<string> RestoreRuntimeRig(string input, XDocument xml, JsonElement model)
+    {
+        byte[] moc = File.ReadAllBytes(input);
+        var notes = new BlendShapes(moc).Apply(xml, model);
+        notes.Add(PartLayerOrder.Restore(xml, model, new MocIntTables(moc)));
+        return notes;
+    }
+
     public static async Task<string> ConvertAsync(Plan plan,string engine,bool overwrite,IProgress<string>? progress=null,IProgress<RecoveryProgress>? numericProgress=null,CancellationToken cancellationToken=default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -188,14 +196,14 @@ public static class Recovery
             if(process.ExitCode!=0)throw new InvalidDataException("Conversion failed. Existing outputs were not changed.\r\n"+error);
             using var summary=JsonDocument.Parse(output);var s=summary.RootElement;
             SetProgress(23,"Restoring physics and parameter groups from companion files…");
-            var enrichment=ProjectEnricher.Apply(staged,plan);
-            using(var f=File.OpenRead(staged)){byte[] magic=new byte[4];f.ReadExactly(magic);if(!magic.AsSpan().SequenceEqual("CAFF"u8))throw new InvalidDataException("Engine did not produce a CMO3 archive.");}
+            var projectXml = CaffArchive.ReadProjectXml(staged);
+            using var recovered = JsonDocument.Parse(File.ReadAllBytes(modelJson));
+            var enrichment = ProjectEnricher.Apply(projectXml, plan, recovered.RootElement);
             SetProgress(28,"Preparing companion motions and checking recovered geometry…");
             var extra=Path.Combine(temp,"editor-import");
-            using var recovered=JsonDocument.Parse(File.ReadAllBytes(modelJson));
             var companions=CompanionExporter.Export(plan,recovered.RootElement,extra);
-            var projectEntries=CaffArchive.Read(staged);
-            var projectXml=XDocument.Load(new MemoryStream(projectEntries["main.xml"]));
+            var projectEntries = new Dictionary<string, byte[]>();
+            var artworkFiles = new Dictionary<string, string>();
             var psds=plan.PsdInputs.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var psdResults=new List<PsdImportResult>();
             var psdFolder=Path.Combine(extra,"psd-source");
@@ -209,13 +217,11 @@ public static class Recovery
                 SetProgress(30+45*i/psds.Length,label);
                 var result=PsdImporter.Import(projectXml,projectEntries,psds[i],folder,plan.MatchPsdArtwork,
                     plan.Textures,message=>Stage(label+" — "+message),plan.RelinkPsdTextures,
-                    p=>SetProgress(30+45*(100*i+p)/(100*psds.Length),stage),batch,i);
+                    p=>SetProgress(30+45*(100*i+p)/(100*psds.Length),stage),batch,i,recovered.RootElement);
                 psdResults.Add(result);
             }
             SetProgress(83,"Recovering runtime blend shapes and individual atlas source images…");
-            var mocBytes=File.ReadAllBytes(plan.Input);
-            var supplemental=new BlendShapes(mocBytes).Apply(projectXml,recovered.RootElement);
-            supplemental.Add(PartLayerOrder.Restore(projectXml, recovered.RootElement, new MocIntTables(mocBytes)));
+            var supplemental=RestoreRuntimeRig(plan.Input, projectXml, recovered.RootElement);
             List<string> deformerNames = ["Rig-based name inference disabled."];
             if (plan.InferDeformerNames)
             {
@@ -225,11 +231,11 @@ public static class Recovery
             }
             var artworkRows = new List<ArtworkRow>();
             var artworkLinks = psdResults.SelectMany(r => r.AcceptedLinks).GroupBy(r => r.MeshId).ToDictionary(g => g.Key,g => g.Last());
-            supplemental.AddRange(RuntimeArtwork.Apply(projectXml,projectEntries,recovered.RootElement,plan.Textures,Path.Combine(extra,"atlas-artwork"),Stage,out int skippedCrops,artworkRows,artworkLinks,cancellationToken));
+            supplemental.AddRange(RuntimeArtwork.Apply(projectXml,projectEntries,artworkFiles,recovered.RootElement,plan.Textures,Path.Combine(extra,"atlas-artwork"),Stage,out int skippedCrops,artworkRows,artworkLinks,cancellationToken));
             if (plan.InferArtworkNames)
             {
                 Stage("Inferring display names from atlas artwork…");
-                deformerNames.AddRange(ArtworkNames.Apply(projectXml, projectEntries, artworkRows, cancellationToken));
+                deformerNames.AddRange(ArtworkNames.Apply(projectXml, artworkFiles, artworkRows, cancellationToken));
                 if (plan.InferDeformerNames) deformerNames.AddRange(DeformerNames.NameMeshesFromParts(projectXml));
             }
             plan.Parameters = new ParameterHierarchy(projectXml).Read();
@@ -246,12 +252,14 @@ public static class Recovery
             File.WriteAllText(textureReport,plan.TextureMeasurements.ToReportText());
             PhysicsModelMetadata.Apply(projectXml, projectEntries);
             plan.AppliedPhysics = PhysicsReport.Read(projectXml,plan.PhysicsInfo,enrichment.Notes);
-            ProjectEnricher.Validate(projectXml);
-            using(var xmlBytes=new MemoryStream()){projectXml.Save(xmlBytes);projectEntries["main.xml"]=xmlBytes.ToArray();}
-            CaffArchive.Write(staged,projectEntries);
             SetProgress(86,"Validating recovered project…");
-            var validation=RecoveryValidator.Validate(staged,Path.Combine(extra,"validation"),plan.PhysicsInfo);
+            var validation=RecoveryValidator.Validate(projectXml,recovered.RootElement,Path.Combine(extra,"validation"),plan.PhysicsInfo,cancellationToken);
             if(validation.Errors.Count>0)throw new InvalidDataException("Recovery validation failed. Existing outputs were not changed.\r\n"+string.Join("\r\n",validation.Errors));
+            recovered.Dispose();
+            var assembled = Path.Combine(temp, "assembled.cmo3");
+            CaffArchive.RewriteProject(staged, assembled, projectXml, projectEntries, artworkFiles,
+                Path.Combine(temp, "main.zip"), cancellationToken);
+            File.Move(assembled, staged, overwrite: true);
             int warningCount = validation.Warnings.Count + s.GetProperty("warnings").GetArrayLength();
             plan.WarningCount = warningCount;
             plan.CompletionSummary = $"Engine and validation warnings: {warningCount}   ·   Atlas mesh crops skipped: {skippedCrops}";
@@ -328,7 +336,8 @@ public static class Recovery
                 async Task AddFile(string path,string entryName)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var entry=archive.CreateEntry(entryName,CompressionLevel.Optimal);
+                    var compression = path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? CompressionLevel.NoCompression : CompressionLevel.Optimal;
+                    var entry=archive.CreateEntry(entryName,compression);
                     using var input=File.OpenRead(path);
                     using var outputStream=entry.Open();
                     await input.CopyToAsync(outputStream,cancellationToken);

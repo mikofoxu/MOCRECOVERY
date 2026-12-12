@@ -4,7 +4,7 @@ use quick_xml::Reader;
 
 use crate::{Error, Result};
 
-use crate::caff::{ArchiveEntry, Compression, encode_archive};
+use crate::caff::{Compression, write_archive};
 
 /// A CMO3 project before it is encoded into a CAFF archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,39 +77,50 @@ impl Cmo3Project {
 
     /// Encodes the project as a complete `.cmo3` byte buffer.
     pub fn encode(&self) -> Result<Vec<u8>> {
+        self.validate_resources()?;
+        let mut bytes = Vec::new();
+        self.write(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Returns the bytes of an archive resource.
+    pub fn resource(&self, path: &str) -> Option<&[u8]> {
+        self.resources.iter().find(|entry| entry.path == path)
+            .map(|entry| entry.bytes.as_slice())
+    }
+
+    fn validate_resources(&self) -> Result<()> {
         if self.main_xml.is_empty() {
             return Err(Error::InvalidCmo3("main.xml is empty".into()));
         }
         self.validate_xml()?;
-
-        let mut entries = Vec::with_capacity(self.resources.len() + 1);
         for resource in &self.resources {
             validate_resource_path(&resource.path)?;
-            entries.push(ArchiveEntry {
-                path: resource.path.clone(),
-                tag: String::new(),
-                bytes: resource.bytes.clone(),
-                compression: Compression::Raw,
-            });
         }
-        entries.push(ArchiveEntry {
-            path: "main.xml".into(),
-            tag: "main_xml".into(),
-            bytes: self.main_xml.clone(),
-            compression: Compression::Fast,
-        });
-
-        encode_archive(entries, self.obfuscation_key)
+        Ok(())
     }
 
-    /// Encodes and writes the project to a `.cmo3` file.
+    fn write(&self, output: impl std::io::Write) -> Result<()> {
+        let entries = self.resources.iter()
+            .map(|entry| (entry.path.as_str(), "", entry.bytes.as_slice(), Compression::Raw))
+            .chain(std::iter::once(("main.xml", "main_xml", self.main_xml.as_slice(), Compression::Fast)));
+        write_archive(entries, self.obfuscation_key, output)
+    }
+
+    /// Encodes and writes a `.cmo3` file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when conversion fails or the destination cannot be
+    /// written.
     pub fn write_to(&self, path: impl AsRef<Path>) -> Result<()> {
+        self.validate_resources()?;
         let path = path.as_ref();
-        let bytes = self.encode()?;
-        std::fs::write(path, bytes).map_err(|source| Error::Io {
+        let file = std::fs::File::create(path).map_err(|source| Error::Io {
             path: path.to_path_buf(),
             source,
-        })
+        })?;
+        self.write(file)
     }
 }
 

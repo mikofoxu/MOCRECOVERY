@@ -4,7 +4,7 @@ namespace MocRecovery;
 
 internal static class ArtworkNames
 {
-    internal static List<string> Apply(XDocument doc, IReadOnlyDictionary<string, byte[]> entries,
+    internal static List<string> Apply(XDocument doc, IReadOnlyDictionary<string, string> entries,
         IReadOnlyList<ArtworkRow> rows, CancellationToken token)
     {
         var hierarchy = new ParameterHierarchy(doc);
@@ -27,7 +27,7 @@ internal static class ArtworkNames
 
             considered++;
             if (!crops.TryGetValue(id, out var file) ||
-                !entries.TryGetValue(file, out var png))
+                !entries.TryGetValue(file, out var cropPath))
             {
                 notes.Add($"ARTWORK NAME RETAINED: {id} (no atlas crop available).");
                 continue;
@@ -48,7 +48,7 @@ internal static class ArtworkNames
             // A direct binding is preferred. A distant ancestor can move the whole head.
             if (drivers.Length == 0 && parents.Count > 0) drivers = Drivers(parents[0]);
             string? region = DriverRegion(drivers);
-            var suggestion = region == null ? null : Classify(png, region, token);
+            var suggestion = region == null ? null : Classify(File.ReadAllBytes(cropPath), region, token);
             if (suggestion is not { } name || !reserved.Add(name.Label))
             {
                 notes.Add($"ARTWORK NAME RETAINED: {id} (no unique label supported by both the crop and the rig).");
@@ -68,7 +68,7 @@ internal static class ArtworkNames
 
     static void NameDeformersFromCrops(Dictionary<string, XElement> meshes,
         Dictionary<string, XElement> deformers, Dictionary<string, string> crops,
-        IReadOnlyDictionary<string, byte[]> entries, List<string> notes, CancellationToken token)
+        IReadOnlyDictionary<string, string> entries, List<string> notes, CancellationToken token)
     {
         var controlled = deformers.Keys.ToDictionary(guid => guid,
             _ => new List<(string? Region, bool HasCrop)>());

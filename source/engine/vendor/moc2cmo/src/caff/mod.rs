@@ -2,7 +2,7 @@ mod reader;
 mod writer;
 
 pub(crate) use reader::decode_archive;
-pub(crate) use writer::encode_archive;
+pub(crate) use writer::{encode_archive, write_archive};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum Compression {

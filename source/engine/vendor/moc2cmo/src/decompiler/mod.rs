@@ -70,14 +70,19 @@ impl Decompiler {
     /// cannot be serialized.
     pub fn decompile_project(&self, moc3: &[u8]) -> Result<Cmo3Project> {
         let model = Moc3Model::parse(moc3)?;
-        let textures = texture::complete_texture_set(&model, &self.textures);
-        let main_xml = xml::generate(&model, &self.model_name, &textures)?;
+        self.clone().decompile_parsed_project(&model)
+    }
+
+    /// Builds a project from a previously parsed model.
+    pub fn decompile_parsed_project(mut self, model: &Moc3Model) -> Result<Cmo3Project> {
+        texture::complete_texture_set(model, &mut self.textures);
+        let main_xml = xml::generate(model, &self.model_name, &self.textures)?;
         let mut project = Cmo3Project::new(main_xml);
         project.set_obfuscation_key(self.obfuscation_key);
-        for (index, texture) in textures.iter().enumerate() {
-            project.insert_resource(format!("imageFileBuf_{index}.png"), texture.png().to_vec());
+        for (index, texture) in self.textures.into_iter().enumerate() {
+            project.insert_resource(format!("imageFileBuf_{index}.png"), texture.into_png());
         }
-        let manifest = serde_json::to_vec_pretty(&model).map_err(|error| {
+        let manifest = serde_json::to_vec(model).map_err(|error| {
             Error::InvalidCmo3(format!("manifest serialization failed: {error}"))
         })?;
         project.insert_resource("moc2cmo.model.json", manifest);

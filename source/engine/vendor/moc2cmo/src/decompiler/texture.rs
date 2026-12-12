@@ -42,6 +42,8 @@ impl Texture {
         self.height
     }
 
+    pub(super) fn into_png(self) -> Vec<u8> { self.png }
+
     fn transparent() -> Self {
         let image = RgbaImage::new(1, 1);
         let mut png = Cursor::new(Vec::new());
@@ -52,14 +54,14 @@ impl Texture {
     }
 }
 
-pub(super) fn complete_texture_set(model: &Moc3Model, supplied: &[Texture]) -> Vec<Texture> {
+pub(super) fn complete_texture_set(model: &Moc3Model, textures: &mut Vec<Texture>) {
     let required = model
         .art_meshes()
         .iter()
         .map(|mesh| mesh.texture_index())
         .max()
         .map_or(0, |index| index + 1);
-    let mut textures = supplied.to_vec();
-    textures.resize_with(required, Texture::transparent);
-    textures
+    if textures.len() < required {
+        textures.resize_with(required, Texture::transparent);
+    }
 }

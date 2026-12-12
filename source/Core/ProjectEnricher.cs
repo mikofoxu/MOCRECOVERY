@@ -20,6 +20,20 @@ public static class ProjectEnricher
     public static Enrichment Apply(string archivePath,Plan plan)
     {
         var entries=CaffArchive.Read(archivePath);var doc=XDocument.Load(new MemoryStream(entries["main.xml"]));
+        using var runtime = plan.InferParameterLinks
+            ? JsonDocument.Parse(entries["moc2cmo.model.json"])
+            : null;
+        var result = Apply(doc, plan, runtime?.RootElement ?? default);
+        Validate(doc);
+        using var ms=new MemoryStream();
+        using(var writer=System.Xml.XmlWriter.Create(ms,new System.Xml.XmlWriterSettings{Encoding=new UTF8Encoding(false),Indent=true,CloseOutput=false}))doc.Save(writer);
+        entries["main.xml"]=ms.ToArray();
+        CaffArchive.Write(archivePath,entries);
+        return result;
+    }
+
+    internal static Enrichment Apply(XDocument doc, Plan plan, JsonElement runtime)
+    {
         var model=doc.Descendants("CModelSource").Single(e=>e.HasElements);
         var parameters=model.Descendants("CParameterSource").Where(e=>e.HasElements).ToDictionary(e=>(string)e.Element("CParameterId")!.Attribute("idstr")!,e=>e);
         var parameterGuids=parameters.ToDictionary(k=>k.Key,k=>(string)k.Value.Element("CParameterGuid")!.Attribute("xs.ref")!);
@@ -94,14 +108,9 @@ public static class ProjectEnricher
         var links = cdiLinks != null
             ? ApplyLinks(doc, parameters, (first, second) => cdiLinks.GetValueOrDefault(first) == second,
                 cdiLinks.Keys, notes)
-            : plan.InferParameterLinks ? InferLinks(doc,parameters,entries["moc2cmo.model.json"]) : new List<string>();
+            : plan.InferParameterLinks ? InferLinks(doc,parameters,runtime) : new List<string>();
         if(cdiLinks == null && plan.InferParameterLinks)
             notes.Add("Linked parameter controls are inferred from adjacent parameters sharing a two-axis keyform grid.");
-        Validate(doc);
-        using var ms=new MemoryStream();
-        using(var writer=System.Xml.XmlWriter.Create(ms,new System.Xml.XmlWriterSettings{Encoding=new UTF8Encoding(false),Indent=true,CloseOutput=false}))doc.Save(writer);
-        entries["main.xml"]=ms.ToArray();
-        CaffArchive.Write(archivePath,entries);
         return new(physics,groups,notes,links,cdiLinks != null);
     }
     static void AddPhysicsViewer(XDocument doc,XElement model,Dictionary<string,string> parameterGuids)
@@ -201,13 +210,12 @@ public static class ProjectEnricher
         return pairs;
     }
 
-    static List<string> InferLinks(XDocument doc,Dictionary<string,XElement> parameters,byte[] runtime)
+    static List<string> InferLinks(XDocument doc,Dictionary<string,XElement> parameters,JsonElement runtime)
     {
-        using var data=JsonDocument.Parse(runtime);
-        var paramIds=data.RootElement.GetProperty("parameters").EnumerateArray().Select(p=>S(p,"id")).ToArray();
+        var paramIds=runtime.GetProperty("parameters").EnumerateArray().Select(p=>S(p,"id")).ToArray();
         var candidates=new HashSet<(string,string)>();
         (string,string) Pair(string a,string b)=>string.CompareOrdinal(a,b)<0?(a,b):(b,a);
-        foreach(var band in data.RootElement.GetProperty("binding_bands").EnumerateArray())
+        foreach(var band in runtime.GetProperty("binding_bands").EnumerateArray())
         {
             var axes=band.GetProperty("bindings").EnumerateArray().ToArray();
             if(axes.Length!=2||axes.Any(a=>a.GetProperty("keys").GetArrayLength()<2))continue;

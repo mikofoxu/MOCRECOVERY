@@ -55,7 +55,9 @@ internal static class RuntimeArtwork
         return(png,left,top,w,bottom-top);
     }
 
-    internal static List<string> Apply(XDocument doc,Dictionary<string,byte[]> entries,JsonElement model,IReadOnlyList<string> pages,string folder,Action<string> stage,out int skippedCrops,List<ArtworkRow> rows,IReadOnlyDictionary<string,RelinkResult> links,CancellationToken token=default)
+    private sealed record PreparedCrop(string File, int Size, int X, int Y, int Width, int Height, string Detail);
+
+    internal static List<string> Apply(XDocument doc,Dictionary<string,byte[]> entries,Dictionary<string,string> cropFiles,JsonElement model,IReadOnlyList<string> pages,string folder,Action<string> stage,out int skippedCrops,List<ArtworkRow> rows,IReadOnlyDictionary<string,RelinkResult> links,CancellationToken token=default)
     {
         skippedCrops = 0;
         Directory.CreateDirectory(folder);
@@ -82,7 +84,10 @@ internal static class RuntimeArtwork
                 notes.Add($"Atlas page {page} missing; skipped {group.Count()} mesh crops.");
                 continue;
             }
-            using var raw=new FileStream(Path.Combine(folder,Guid.NewGuid()+".tmp"),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,65536,FileOptions.DeleteOnClose);
+            stage($"Extracting atlas artwork from page {page + 1}…");
+            string rawPath = Path.Combine(Path.GetDirectoryName(folder)!, Guid.NewGuid()+".rgba");
+            using var raw = new FileStream(rawPath, FileMode.CreateNew, FileAccess.ReadWrite,
+                FileShare.Read, 65536);
             int width,height;
             try
             {
@@ -93,15 +98,46 @@ internal static class RuntimeArtwork
             catch(Exception e) when(e is InvalidDataException or IOException or UnauthorizedAccessException)
             {
                 skippedCrops += group.Count(); Unavailable("Atlas unreadable",e.Message);
-                notes.Add($"Atlas page {page} skipped: {e.Message}"); continue;
+                notes.Add($"Atlas page {page} skipped: {e.Message}");
+                raw.Dispose();
+                File.Delete(rawPath);
+                continue;
             }
-            foreach(var mesh in group)
+            raw.Flush();
+            var jobs = group.Select((mesh, index) =>
             {
                 string id=mesh.GetProperty("id").GetString()!;
-                var source=sources[id];var ext=objects[Ref(source.Descendants("CTextureInputExtension").Single(e=>e.Attribute("xs.ref")!=null))];
-                var inputs=F(ext,"_textureInputs");var input=objects[Ref(inputs.Elements("CTextureInput_ModelImage").Single())];
-                var sourceGuid=F(input,"_modelImageGuid");string previous=Ref(sourceGuid);
+                var source=sources[id];
+                var ext=objects[Ref(source.Descendants("CTextureInputExtension").Single(e=>e.Attribute("xs.ref")!=null))];
+                var inputs=F(ext,"_textureInputs");
+                var input=objects[Ref(inputs.Elements("CTextureInput_ModelImage").Single())];
+                var sourceGuid=F(input,"_modelImageGuid");
                 var atlas=objects[Ref(inputs.Elements("CTextureInput_TextureAtlasRegion").Single())];
+                return (Mesh: mesh, Index: index, Id: id, Input: input, SourceGuid: sourceGuid, Previous: Ref(sourceGuid), Atlas: atlas);
+            }).ToArray();
+            var prepared = new PreparedCrop?[jobs.Length];
+            // Workers share the decoded page on disk and own separate read cursors.
+            Parallel.ForEach(jobs.Where(job => atlasImages.Contains(job.Previous)), new ParallelOptions
+            {
+                MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 4),
+                CancellationToken = token
+            }, job =>
+            {
+                using var atlasReader = new FileStream(rawPath, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.RandomAccess);
+                var crop = Crop(job.Mesh, atlasReader, width, height, token);
+                if (crop is not { } image) return;
+
+                string path = Path.Combine(Path.GetDirectoryName(folder)!, $"crop-{page}-{job.Index}.tmp");
+                File.WriteAllBytes(path, image.Data);
+                var pixels = ArtworkPlacement.CheckPixels(image.Data, atlasReader, width, image.X, image.Y, token);
+                string detail = $"{pixels.Mismatches:N0} mismatches / {pixels.Visible:N0} nontransparent crop pixels; "+
+                    $"{pixels.EdgeMismatches:N0} / {pixels.Edge:N0} translucent pixels differ.";
+                prepared[job.Index] = new(path, image.Data.Length, image.X, image.Y, image.Width, image.Height, detail);
+            });
+            foreach(var (mesh,index,id,input,sourceGuid,previous,atlas) in jobs)
+            {
+                token.ThrowIfCancellationRequested();
                 if(!atlasImages.Contains(previous))
                 {
                     var linked = images[previous];
@@ -116,18 +152,17 @@ internal static class RuntimeArtwork
                     rows.Add(fitted ? ArtworkPlacement.Measure(row,linked,input,atlas,link!.SourceToAtlas!) : row);
                     psd++;inventory.Add(new{id,page,source="existing source image"});continue;
                 }
-                stage("Extracting atlas artwork: "+id);
-                var crop=Crop(mesh,raw,width,height,token);
+                var crop=prepared[index];
                 if(crop==null)
                 {
                     string reason=mesh.GetProperty("triangle_indices").GetArrayLength()==0 ? "No triangles" : "No covered pixels";
                     rows.Add(new(id,page,reason,Path.GetFileName(pages[page]),Detail:"No editable crop created."));
                     skippedCrops++;notes.Add($"Atlas crop skipped for {id}: {reason}.");continue;
                 }
-                var (data,x,y,w,h)=crop.Value;string file=$"atlas-mesh-{created:D4}.png";
+                var (path,length,x,y,w,h,detail)=crop;string file=$"atlas-mesh-{created:D4}.png";
                 var template=images[previous];var layerTemplate=objects[Ref(template.Descendants("CLayer").Single())];
                 var layer=new XElement(layerTemplate);var resource=new XElement(objects[Ref(F(layer,"imageResource"))]);
-                resource.SetAttributeValue("width",w);resource.SetAttributeValue("height",h);resource.SetAttributeValue("imageFileBuf_size",data.Length);
+                resource.SetAttributeValue("width",w);resource.SetAttributeValue("height",h);resource.SetAttributeValue("imageFileBuf_size",length);
                 F(resource,"imageFileBuf").SetAttributeValue("path",file);string rid=Install(resource);
                 string layerId=Install(layer);
                 F(layer,"imageResource").SetAttributeValue("xs.ref",rid);F(layer,"guid").SetAttributeValue("uuid",Guid.NewGuid());
@@ -149,14 +184,15 @@ internal static class RuntimeArtwork
                 var placement=PsdTextureRelinker.Multiply(Matrix(F(atlas,"optionalTransformOnCanvas")),Matrix(F(atlas,"inputImageLocalToCanvasTransform")));
                 var transform=F(input,"optionalTransformOnCanvas");for(int k=0;k<6;k++)transform.SetAttributeValue(keys[k],placement[k]);
                 sourceGuid.SetAttributeValue("xs.ref",guid);
-                entries.Add(file,data);File.WriteAllBytes(Path.Combine(folder,file),data);
-                var pixels=ArtworkPlacement.CheckPixels(data,raw,width,x,y,token);
-                string detail=$"{pixels.Mismatches:N0} mismatches / {pixels.Visible:N0} nontransparent crop pixels; "+
-                    $"{pixels.EdgeMismatches:N0} / {pixels.Edge:N0} translucent pixels differ.";
+                string output=Path.Combine(folder,file);
+                File.Move(path,output);
+                cropFiles.Add(file,output);
                 var cropRow=new ArtworkRow(id,page,"Atlas crop created",file,x,y,w,h,Detail:detail);
                 rows.Add(ArtworkPlacement.Measure(cropRow,image,input,atlas,[1,0,x,0,1,y]));
                 inventory.Add(new{id,page,file,x,y,width=w,height=h});created++;
             }
+            raw.Dispose();
+            File.Delete(rawPath);
         }
         File.WriteAllText(Path.Combine(folder,"artwork.json"),JsonSerializer.Serialize(inventory,new JsonSerializerOptions{WriteIndented=true}));
         File.WriteAllText(Path.Combine(folder,"placement.json"),JsonSerializer.Serialize(rows,new JsonSerializerOptions{WriteIndented=true}));

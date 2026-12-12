@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
@@ -17,8 +16,7 @@ internal static class LayeredPsd
     private static string Label(XElement e)=>Field(e,"localName").Value;
     private static Point[] Points(XElement mesh,string field)
     {
-        var values=mesh.Elements("float-array").Single(e=>(string?)e.Attribute("xs.n")==field).Value
-            .Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries).Select(v=>double.Parse(v,CultureInfo.InvariantCulture)).ToArray();
+        var values = RecoveryValidator.Numbers(mesh.Elements("float-array").Single(e => (string?)e.Attribute("xs.n") == field));
         return Enumerable.Range(0,values.Length/2).Select(i=>new Point(values[i*2],values[i*2+1])).ToArray();
     }
 
@@ -39,7 +37,7 @@ internal static class LayeredPsd
         var visited=new HashSet<string>();
         using var channels=new FileStream(path+".channels",FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,65536,FileOptions.DeleteOnClose);
         int cachedPage=-1,atlasWidth=0,atlasHeight=0,rasterCount=0;
-        byte[] atlas=[];
+        byte[] atlas=[], rgba=[];
         double DefaultValue(JsonElement mesh,string property)
         {
             var band=mesh.GetProperty("binding_band_index");
@@ -58,7 +56,8 @@ internal static class LayeredPsd
             {
                 var png=File.ReadAllBytes(pages[page]);
                 (atlasWidth,atlasHeight)=PngRows.Size(png);
-                atlas=new byte[checked(atlasWidth*atlasHeight*4)];
+                int atlasBytes=checked(atlasWidth*atlasHeight*4);
+                if (atlas.Length < atlasBytes) atlas = new byte[atlasBytes];
                 PngRows.Read(png,(y,row)=>{token.ThrowIfCancellationRequested();row.CopyTo(atlas,y*atlasWidth*4);});
                 cachedPage=page;
             }
@@ -70,7 +69,9 @@ internal static class LayeredPsd
             int right=Math.Clamp((int)Math.Ceiling(positions.Max(p=>p.X)),0,width),bottom=Math.Clamp((int)Math.Ceiling(positions.Max(p=>p.Y)),0,height);
             int w=right-left,h=bottom-top;
             if(w<=0 || h<=0){notes.Add("Working PSD skipped "+id+": outside canvas or empty bounds.");return;}
-            var rgba=new byte[checked(w*h*4)];
+            int layerBytes = checked(w*h*4);
+            if (rgba.Length < layerBytes) rgba = new byte[layerBytes];
+            else Array.Clear(rgba, 0, layerBytes);
             for(int i=0;i<indices.Length;i+=3)
             {
                 int ia=indices[i],ib=indices[i+1],ic=indices[i+2];

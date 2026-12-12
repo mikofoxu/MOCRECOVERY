@@ -21,13 +21,15 @@ internal static class LayeredPsd
 
     internal readonly record struct Point(double X,double Y);
     internal sealed record RenderMesh(string Id, string Name, int Page, Point[] Positions, Point[] Uvs, int[] Indices, byte Alpha);
+    private sealed record PartGroup(string Guid, string Name);
     internal sealed record RenderLayer(string Name, int Divider, RenderMesh? Mesh = null);
     internal sealed record RenderPlan(int Width, int Height, List<RenderLayer> Layers, List<string> Notes);
 
     internal static List<string> Build(string path,XDocument doc,JsonElement model,IReadOnlyList<string> pages,Action<string> progress,CancellationToken token) =>
         Build(path, Prepare(doc, model, pages, token), pages, progress, token);
 
-    internal static RenderPlan Prepare(XDocument doc, JsonElement model, IReadOnlyList<string> pages, CancellationToken token)
+    internal static RenderPlan Prepare(XDocument doc, JsonElement model, IReadOnlyList<string> pages, CancellationToken token,
+        IReadOnlyDictionary<string,(int Group,int Rank)>? drawRanks = null)
     {
         var canvas=doc.Descendants("CImageCanvas").First();
         int width=(int)Field(canvas,"pixelWidth"),height=(int)Field(canvas,"pixelHeight");
@@ -35,11 +37,13 @@ internal static class LayeredPsd
             throw new InvalidDataException("Working PSD exceeds the supported canvas size (30,000 pixels per side and 128 Mi pixels).");
         var meshes=doc.Descendants("CArtMeshSource").Where(e=>e.HasElements).ToDictionary(e=>Reference(e.Descendants("CDrawableGuid").Single(g=>(string?)g.Attribute("xs.n")=="guid")));
         var parts=doc.Descendants("CPartSource").Where(e=>e.HasElements).ToDictionary(e=>Reference(Field(e,"guid")));
-        var runtime=model.GetProperty("art_meshes").EnumerateArray().ToDictionary(m=>m.GetProperty("id").GetString()!);
+        var runtime = model.GetProperty("art_meshes").EnumerateArray().Select((mesh, index) => (mesh, index))
+            .ToDictionary(item => item.mesh.GetProperty("id").GetString()!);
         var parameters=model.GetProperty("parameters");
         var bands=model.GetProperty("binding_bands");
         var notes=new List<string>();
-        var layers = new List<RenderLayer>();
+        var orderedMeshes = new List<(RenderMesh Mesh, double Order, int Group, int Rank, int Index, PartGroup[] Parts)>();
+        var path = new List<PartGroup>();
         var visited = new HashSet<string>();
         double DefaultValue(JsonElement mesh,string property)
         {
@@ -52,7 +56,7 @@ internal static class LayeredPsd
         void Mesh(XElement source)
         {
             string id=(string)Field(source,"id").Attribute("idstr")!;
-            var mesh=runtime[id];
+            var (mesh, index) = runtime[id];
             int page=mesh.GetProperty("texture_index").GetInt32();
             if((uint)page>=pages.Count || !File.Exists(pages[page])){notes.Add("Working PSD skipped "+id+": missing atlas page "+page);return;}
             int[] indices=mesh.GetProperty("triangle_indices").EnumerateArray().Select(v=>v.GetInt32()).ToArray();
@@ -61,27 +65,52 @@ internal static class LayeredPsd
             var uvs = Points(source, "uvs");
             byte alpha = (byte)Math.Clamp(Math.Round(DefaultValue(mesh, "opacity") * 255), 0, 255);
             string name = Label(source);
-            layers.Add(new(name, 0, new(id, name, page, positions, uvs, indices, alpha)));
+            var rank = drawRanks?.GetValueOrDefault(id, (int.MaxValue, index)) ?? (int.MaxValue, index);
+            orderedMeshes.Add((new(id, name, page, positions, uvs, indices, alpha),
+                DefaultValue(mesh, "draw_order"), rank.Item1, rank.Item2, index, path.ToArray()));
         }
         void Part(XElement part,bool root)
         {
-            if(!visited.Add(Reference(Field(part,"guid"))))throw new InvalidDataException("Repeated Part in PSD layer hierarchy.");
-            if(!root)layers.Add(new("</Layer group>",3));
-            double DrawOrder(XElement child)
-            {
-                if(child.Name!="CDrawableGuid")return 500;
-                var source=meshes[Reference(child)];
-                return DefaultValue(runtime[(string)Field(source,"id").Attribute("idstr")!],"draw_order");
-            }
-            foreach(var child in Field(part,"_childGuids").Elements().Reverse().OrderBy(DrawOrder))
+            string guid = Reference(Field(part,"guid"));
+            if(!visited.Add(guid))throw new InvalidDataException("Repeated Part in PSD layer hierarchy.");
+            if (!root) path.Add(new(guid, Label(part)));
+            foreach (var child in Field(part,"_childGuids").Elements())
             {
                 token.ThrowIfCancellationRequested();
                 if(child.Name=="CPartGuid")Part(parts[Reference(child)],false);
                 else if(child.Name=="CDrawableGuid")Mesh(meshes[Reference(child)]);
             }
-            if(!root)layers.Add(new(Label(part),1));
+            if (!root) path.RemoveAt(path.Count - 1);
         }
         Part(parts.Values.Single(e=>(string?)e.Element("CPartId")?.Attribute("idstr")=="__RootPart__"),true);
+        var stack = orderedMeshes.OrderBy(item => item.Order).ThenBy(item => item.Group)
+            .ThenBy(item => item.Rank).ThenBy(item => item.Index).ToArray();
+
+        var spans = new Dictionary<PartGroup,(int First, int Last, int Count)>();
+        for (int i = 0; i < stack.Length; i++)
+        {
+            foreach (var part in stack[i].Parts)
+                spans[part] = spans.TryGetValue(part, out var span) ? (span.First, i, span.Count + 1) : (i, i, 1);
+        }
+        var folders = spans.Where(pair => pair.Value.Last - pair.Value.First + 1 == pair.Value.Count)
+            .Select(pair => pair.Key).ToHashSet();
+        var layers = new List<RenderLayer>();
+        PartGroup[] open = [];
+        foreach (var item in stack)
+        {
+            token.ThrowIfCancellationRequested();
+            var next = item.Parts.Where(folders.Contains).ToArray();
+            int common = 0;
+            while (common < open.Length && common < next.Length && open[common] == next[common]) common++;
+            for (int i = open.Length - 1; i >= common; i--) layers.Add(new(open[i].Name, 1));
+            for (int i = common; i < next.Length; i++) layers.Add(new("</Layer group>", 3));
+            open = next;
+
+            var ungrouped = item.Parts.Where(part => !folders.Contains(part)).Select(part => part.Name);
+            string name = string.Join(" / ", ungrouped.Append(item.Mesh.Name));
+            layers.Add(new(name, 0, item.Mesh with { Name = name }));
+        }
+        for (int i = open.Length - 1; i >= 0; i--) layers.Add(new(open[i].Name, 1));
         return new(width, height, layers, notes);
     }
 
@@ -173,6 +202,7 @@ internal static class LayeredPsd
         U16(output,8);U16(output,3);U32(output,0);U32(output,0);
         long section=output.Position;U32(output,0);
         long info=output.Position;U32(output,0);U16(output,-checked((short)layers.Count));
+        // PSD records and their channel data are both stored back-to-front.
         foreach(var layer in layers)Record(output,layer);
         channels.Position=0;
         byte[] buffer=new byte[65536];int n;
@@ -180,7 +210,7 @@ internal static class LayeredPsd
         if((output.Position&1)!=0)output.WriteByte(0);
         Finish(output,info);U32(output,0);Finish(output,section);
         WriteComposite(output,preview,width,height,token);
-        notes.Insert(0,$"Working PSD: {rasterCount} ArtMesh layers, {width} × {height}, grouped by recovered Part.");
+        notes.Insert(0,$"Working PSD: {rasterCount} ArtMesh layers, {width} × {height}, in default-pose draw order. Contiguous Parts use Photoshop folders.");
         return notes;
     }
 

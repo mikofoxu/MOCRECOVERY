@@ -138,11 +138,11 @@ public static class Recovery
     }
     public static string NaturalKey(string s)=>Regex.Replace(s,@"\d+",m=>m.Value.PadLeft(12,'0'));
 
-    private static List<string> RestoreRuntimeRig(string input, XDocument xml, JsonElement model)
+    private static List<string> RestoreRuntimeRig(string input, XDocument xml, JsonElement model, out Dictionary<string,(int Group,int Rank)> drawRanks)
     {
         byte[] moc = File.ReadAllBytes(input);
         var notes = new BlendShapes(moc).Apply(xml, model);
-        notes.Add(PartLayerOrder.Restore(xml, model, new MocIntTables(moc)));
+        notes.Add(PartLayerOrder.Restore(xml, model, new MocIntTables(moc), out drawRanks));
         return notes;
     }
 
@@ -239,7 +239,7 @@ public static class Recovery
                     psdResults.Add(result);
                 }
                 SetProgress(83,"Recovering runtime blend shapes and individual atlas source images…");
-                var supplemental=RestoreRuntimeRig(plan.Input, projectXml, recovered.RootElement);
+                var supplemental=RestoreRuntimeRig(plan.Input, projectXml, recovered.RootElement, out var drawRanks);
                 List<string> deformerNames = ["Rig-based name inference disabled."];
                 if (plan.InferDeformerNames)
                 {
@@ -258,7 +258,7 @@ public static class Recovery
                 }
                 plan.Parameters = new ParameterHierarchy(projectXml).Read();
                 var psdPlan = plan.BuildWorkingPsd
-                    ? LayeredPsd.Prepare(projectXml, recovered.RootElement, plan.Textures, cancellationToken)
+                    ? LayeredPsd.Prepare(projectXml, recovered.RootElement, plan.Textures, cancellationToken, drawRanks)
                     : null;
                 plan.Artwork=artworkRows;
                 plan.TextureMeasurements = TextureAccuracy.Apply(projectXml,recovered.RootElement,plan.Textures);

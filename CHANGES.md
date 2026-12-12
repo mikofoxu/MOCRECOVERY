@@ -1,3 +1,7 @@
+# MocRecovery 2.1.5
+
+- Export working PSD layers in default-pose draw order across Parts. Use runtime stacking to resolve ties and keep Part folders where their layers are contiguous.
+
 # MocRecovery 2.1.4
 
 - Reclaim temporary conversion memory after recovery exits. Completed reports remain available in the app.

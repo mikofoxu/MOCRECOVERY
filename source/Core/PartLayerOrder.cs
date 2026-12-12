@@ -5,10 +5,10 @@ namespace MocRecovery;
 
 internal static class PartLayerOrder
 {
-    internal static string Restore(XDocument doc, JsonElement model, MocIntTables tables)
+    internal static string Restore(XDocument doc, JsonElement model, MocIntTables tables, out Dictionary<string,(int Group,int Rank)> ranks)
     {
         var meshes = model.GetProperty("art_meshes");
-        var ranks = new Dictionary<string,(int Group,int Rank)>();
+        ranks = new Dictionary<string,(int Group,int Rank)>();
         int groups = tables.At(0,18), entries = tables.At(0,19);
         for (int group = 0; group < groups; group++)
         {

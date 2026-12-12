@@ -1,4 +1,4 @@
-# MOC3 Recovery for Windows — 2.1.4
+# MOC3 Recovery for Windows — 2.1.5
 
 After recovery, open **Parameter hierarchy** to expand a slider and inspect its directly bound objects, owning Parts, parent deformers, and key values. Use **Expand All** or **Collapse All** to change the entire tree at once. **Export .txt…** saves the full hierarchy as indented UTF-8 text, including collapsed branches. With **Infer mesh and deformer names** enabled, recognizable artwork and parameter bindings can suggest deformer display names. The recovery report records the evidence for each rename.
 

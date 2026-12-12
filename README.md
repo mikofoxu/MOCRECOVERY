@@ -26,6 +26,8 @@ Read `WARNING.txt` for responsible-use guidance, the misuse disclaimer, and the 
 
 ## Runtime artwork and blend shapes in 1.7.0
 
+**Infer names from artwork (experimental)** is off by default. It checks atlas crops against nearby mouth, eyebrow, eye and expression parameter bindings before suggesting a display name for a generic ArtMesh. Deformer suggestions use the labels of the cropped artwork they control. It works offline and needs no original CMO3. Review the applied and retained names in the recovery report.
+
 Conversion reads the selected MOC3, its runtime companions and any selected PSD. The original editor project is never an input. Each mesh with a supported atlas page gets a cropped, triangle-masked source image unless it already has a verified PSD source link. The recovery ZIP includes individual PNGs and their mesh IDs and atlas bounds under `editor-import/atlas-artwork/`. Crops follow the atlas orientation. PNG extraction currently supports non-interlaced indexed (1/2/4/8-bit), RGB (8-bit) and RGBA (8-bit) pages. Missing or unsupported pages are reported.
 
 Version 1.8 recovers editable warp and ArtMesh blend shapes and their native weight constraints. For Cubism 5.0-compatible runtime exports, it also restores rotation deformer, part and glue blend targets. Output.recovery.txt lists counts for each type. See [CHANGES.md](CHANGES.md) for details.

@@ -82,7 +82,7 @@ public static class DeformerNames
         notes.Insert(0,$"Deformer display names derived from ArtMeshes: {changed}; retained: {sources.Length-changed}. Stored IDs are preserved.");
         return notes;
     }
-    internal static List<string> NameFromRig(XDocument doc)
+    internal static List<string> NameFromRig(XDocument doc, IReadOnlySet<XElement>? eligible = null)
     {
         var hierarchy = new ParameterHierarchy(doc);
         var deformers = ParameterHierarchy.Deformers(doc)
@@ -107,6 +107,7 @@ public static class DeformerNames
         var candidates = new List<(XElement Source, string Name, string Evidence)>();
         foreach (var (guid, deformer) in deformers)
         {
+            if (eligible != null && !eligible.Contains(deformer)) continue;
             string id = ParameterHierarchy.Id(deformer);
             if (ParameterHierarchy.Label(deformer) != id || !GenericDeformerId(id))
                 continue;
@@ -147,13 +148,13 @@ public static class DeformerNames
         return notes;
     }
 
-    static bool GenericDeformerId(string id) =>
+    internal static bool GenericDeformerId(string id) =>
         Placeholder(id, "Warp", "Rotation", "Deformer", "WarpDeformer", "RotationDeformer");
 
     static string Compact(string name) =>
         string.Concat(name.Where(char.IsLetterOrDigit)).ToLowerInvariant();
 
-    static string? Region(string name)
+    internal static string? Region(string name)
     {
         string value = Compact(name);
         if (value.Contains("mouth") || value.StartsWith("lip") || value.Contains("upperlip") || value.Contains("lowerlip") || value.Contains("teeth") ||
@@ -209,7 +210,7 @@ public static class DeformerNames
     static readonly HashSet<string> BroadLabels=new(StringComparer.OrdinalIgnoreCase)
         {"face","head","body","hair","model","group","parts","part","artwork","default","unnamed"};
 
-    static bool Placeholder(string value,params string[] prefixes)
+    internal static bool Placeholder(string value,params string[] prefixes)
     {
         foreach(string prefix in prefixes)
         {

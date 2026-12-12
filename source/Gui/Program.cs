@@ -26,6 +26,7 @@ public sealed class MainWindow : Form
     private readonly LinkLabel status=new(){LinkArea=new LinkArea(0,0),Text="Choose a compiled model to begin.",AutoSize=true};
     private readonly ProgressBar progress=new(){Dock=DockStyle.Fill,Visible=false,Style=ProgressBarStyle.Continuous};
     private readonly Label progressPercent=new(){Text="0%",AutoSize=true,Visible=false,Anchor=AnchorStyles.Left,Margin=new Padding(10,0,0,0)};
+    private readonly CheckBox inferArtworkNames = new() { Text = "Infer names from artwork (experimental)", AutoSize = true };
     private readonly CheckBox inferDeformerNames=new(){Text="Infer mesh and deformer names (experimental)",Checked=true,AutoSize=true};
     private readonly CheckBox buildPsd=new(){Text="Build layered working PSD (experimental)",AutoSize=true};
     private readonly CheckBox inferLinks=new(){Text="Infer parameter links when CDI links are unavailable",Checked=true,AutoSize=true};
@@ -203,6 +204,7 @@ public sealed class MainWindow : Form
         }
         options.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         options.Controls.Add(buildPsd, 0, 2);
+        options.Controls.Add(inferArtworkNames, 1, 2);
         options.Controls.Add(matchPsd, 0, 0);
         options.Controls.Add(relinkPsd, 0, 1);
         options.Controls.Add(inferLinks, 1, 0);
@@ -557,6 +559,8 @@ public sealed class MainWindow : Form
         var psdPaths = psdList.Items.Cast<ListViewItem>().Select(item => item.Name).ToList();
         buildPsd.Enabled=false;
         plan.PsdInputs.Clear();plan.PsdInputs.AddRange(psdPaths);plan.RelinkPsdTextures=psdPaths.Count>0&&relinkPsd.Checked;relinkPsd.Enabled=false;plan.MatchPsdArtwork=psdPaths.Count>0&&matchPsd.Checked;matchPsd.Enabled=false;
+        plan.InferArtworkNames = inferArtworkNames.Checked;
+        inferArtworkNames.Enabled = false;
         plan.InferDeformerNames=inferDeformerNames.Checked;inferDeformerNames.Enabled=false;
         plan.InferParameterLinks=inferLinks.Checked;inferLinks.Enabled=false;
         using var cancellation=new CancellationTokenSource();
@@ -584,7 +588,7 @@ public sealed class MainWindow : Form
         finally
         {
             activeConversion=null;cancel.Enabled=false;chooseOutput.Enabled=true;
-            buildPsd.Enabled=true;inferDeformerNames.Enabled=true;inferLinks.Enabled=true;busy=false;acceptingProgress=false;foreach(var b in new[]{browse,selectTextures,clearTextures,up,down,convert,openFolder,selectPsd,clearPsd})b.Enabled=true;
+            buildPsd.Enabled=true;inferArtworkNames.Enabled=true;inferDeformerNames.Enabled=true;inferLinks.Enabled=true;busy=false;acceptingProgress=false;foreach(var b in new[]{browse,selectTextures,clearTextures,up,down,convert,openFolder,selectPsd,clearPsd})b.Enabled=true;
             UpdatePsdControls();
             try{Directory.Delete(temp,true);}catch{}
         }

@@ -1,3 +1,7 @@
+# MocRecovery 2.1.0
+
+- Add optional artwork-based naming for generic ArtMeshes and their controlling deformers. The pass uses atlas crop pixels and parameter bindings and works offline with runtime export files. The recovery report lists applied names and retained generic ArtMesh names.
+
 # MocRecovery 2.0.6
 
 - Check for a newer stable GitHub release at startup and display a link when one is available.

@@ -1,3 +1,7 @@
+# MocRecovery 2.1.3
+
+- Finish CMO3 validation and assembly before rasterizing the working PSD. The PSD builder receives only the default-pose render data it needs.
+
 # MocRecovery 2.1.2
 
 - Reduce peak extraction memory by reusing parsed rig data, writing archives in chunks, and keeping extracted atlas images on disk until they are embedded.

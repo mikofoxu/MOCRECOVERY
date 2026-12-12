@@ -10,7 +10,6 @@ namespace MocRecovery;
 internal static class LayeredPsd
 {
     private sealed record Layer(string Name,int Left,int Top,int Width,int Height,byte Opacity,int Divider,int[] Lengths);
-    private readonly record struct Point(double X,double Y);
     private static XElement Field(XElement x,string name)=>x.Descendants().First(e=>(string?)e.Attribute("xs.n")==name);
     private static string Reference(XElement e)=>(string)e.Attribute("xs.ref")!;
     private static string Label(XElement e)=>Field(e,"localName").Value;
@@ -20,24 +19,28 @@ internal static class LayeredPsd
         return Enumerable.Range(0,values.Length/2).Select(i=>new Point(values[i*2],values[i*2+1])).ToArray();
     }
 
-    internal static List<string> Build(string path,XDocument doc,JsonElement model,IReadOnlyList<string> pages,Action<string> progress,CancellationToken token)
+    internal readonly record struct Point(double X,double Y);
+    internal sealed record RenderMesh(string Id, string Name, int Page, Point[] Positions, Point[] Uvs, int[] Indices, byte Alpha);
+    internal sealed record RenderLayer(string Name, int Divider, RenderMesh? Mesh = null);
+    internal sealed record RenderPlan(int Width, int Height, List<RenderLayer> Layers, List<string> Notes);
+
+    internal static List<string> Build(string path,XDocument doc,JsonElement model,IReadOnlyList<string> pages,Action<string> progress,CancellationToken token) =>
+        Build(path, Prepare(doc, model, pages, token), pages, progress, token);
+
+    internal static RenderPlan Prepare(XDocument doc, JsonElement model, IReadOnlyList<string> pages, CancellationToken token)
     {
         var canvas=doc.Descendants("CImageCanvas").First();
         int width=(int)Field(canvas,"pixelWidth"),height=(int)Field(canvas,"pixelHeight");
         if(width is <1 or >30000 || height is <1 or >30000 || (long)width*height>134_217_728)
             throw new InvalidDataException("Working PSD exceeds the supported canvas size (30,000 pixels per side and 128 Mi pixels).");
-        var preview=new byte[checked(width*height*4)];
         var meshes=doc.Descendants("CArtMeshSource").Where(e=>e.HasElements).ToDictionary(e=>Reference(e.Descendants("CDrawableGuid").Single(g=>(string?)g.Attribute("xs.n")=="guid")));
         var parts=doc.Descendants("CPartSource").Where(e=>e.HasElements).ToDictionary(e=>Reference(Field(e,"guid")));
         var runtime=model.GetProperty("art_meshes").EnumerateArray().ToDictionary(m=>m.GetProperty("id").GetString()!);
         var parameters=model.GetProperty("parameters");
         var bands=model.GetProperty("binding_bands");
         var notes=new List<string>();
-        var layers=new List<Layer>();
-        var visited=new HashSet<string>();
-        using var channels=new FileStream(path+".channels",FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,65536,FileOptions.DeleteOnClose);
-        int cachedPage=-1,atlasWidth=0,atlasHeight=0,rasterCount=0;
-        byte[] atlas=[], rgba=[];
+        var layers = new List<RenderLayer>();
+        var visited = new HashSet<string>();
         double DefaultValue(JsonElement mesh,string property)
         {
             var band=mesh.GetProperty("binding_band_index");
@@ -52,6 +55,48 @@ internal static class LayeredPsd
             var mesh=runtime[id];
             int page=mesh.GetProperty("texture_index").GetInt32();
             if((uint)page>=pages.Count || !File.Exists(pages[page])){notes.Add("Working PSD skipped "+id+": missing atlas page "+page);return;}
+            int[] indices=mesh.GetProperty("triangle_indices").EnumerateArray().Select(v=>v.GetInt32()).ToArray();
+            if(indices.Length==0){notes.Add("Working PSD skipped "+id+": no triangles.");return;}
+            var positions = Points(source, "positions");
+            var uvs = Points(source, "uvs");
+            byte alpha = (byte)Math.Clamp(Math.Round(DefaultValue(mesh, "opacity") * 255), 0, 255);
+            string name = Label(source);
+            layers.Add(new(name, 0, new(id, name, page, positions, uvs, indices, alpha)));
+        }
+        void Part(XElement part,bool root)
+        {
+            if(!visited.Add(Reference(Field(part,"guid"))))throw new InvalidDataException("Repeated Part in PSD layer hierarchy.");
+            if(!root)layers.Add(new("</Layer group>",3));
+            double DrawOrder(XElement child)
+            {
+                if(child.Name!="CDrawableGuid")return 500;
+                var source=meshes[Reference(child)];
+                return DefaultValue(runtime[(string)Field(source,"id").Attribute("idstr")!],"draw_order");
+            }
+            foreach(var child in Field(part,"_childGuids").Elements().Reverse().OrderBy(DrawOrder))
+            {
+                token.ThrowIfCancellationRequested();
+                if(child.Name=="CPartGuid")Part(parts[Reference(child)],false);
+                else if(child.Name=="CDrawableGuid")Mesh(meshes[Reference(child)]);
+            }
+            if(!root)layers.Add(new(Label(part),1));
+        }
+        Part(parts.Values.Single(e=>(string?)e.Element("CPartId")?.Attribute("idstr")=="__RootPart__"),true);
+        return new(width, height, layers, notes);
+    }
+
+    internal static List<string> Build(string path, RenderPlan plan, IReadOnlyList<string> pages, Action<string> progress, CancellationToken token)
+    {
+        int width = plan.Width, height = plan.Height;
+        var preview = new byte[checked(width*height*4)];
+        var layers = new List<Layer>();
+        var notes = new List<string>(plan.Notes);
+        using var channels=new FileStream(path+".channels",FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,65536,FileOptions.DeleteOnClose);
+        int cachedPage=-1,atlasWidth=0,atlasHeight=0,rasterCount=0;
+        byte[] atlas=[], rgba=[];
+        void Mesh(RenderMesh mesh)
+        {
+            var (id, name, page, positions, uv, indices, alpha) = mesh;
             if(page!=cachedPage)
             {
                 var png=File.ReadAllBytes(pages[page]);
@@ -62,9 +107,6 @@ internal static class LayeredPsd
                 cachedPage=page;
             }
             progress("Building working PSD: "+id);
-            var positions=Points(source,"positions");var uv=Points(source,"uvs");
-            int[] indices=mesh.GetProperty("triangle_indices").EnumerateArray().Select(v=>v.GetInt32()).ToArray();
-            if(indices.Length==0){notes.Add("Working PSD skipped "+id+": no triangles.");return;}
             int left=Math.Clamp((int)Math.Floor(positions.Min(p=>p.X)),0,width),top=Math.Clamp((int)Math.Floor(positions.Min(p=>p.Y)),0,height);
             int right=Math.Clamp((int)Math.Ceiling(positions.Max(p=>p.X)),0,width),bottom=Math.Clamp((int)Math.Ceiling(positions.Max(p=>p.Y)),0,height);
             int w=right-left,h=bottom-top;
@@ -96,8 +138,6 @@ internal static class LayeredPsd
                     }
                 }
             }
-            double opacity=DefaultValue(mesh,"opacity");
-            byte alpha=(byte)Math.Clamp(Math.Round(opacity*255),0,255);
             int[] lengths=new int[4];
             for(int ch=0;ch<4;ch++)
             {
@@ -106,7 +146,7 @@ internal static class LayeredPsd
                     Plane(deflate,rgba,w,h,ch,token);
                 lengths[ch]=checked((int)(channels.Position-start));
             }
-            layers.Add(new(Label(source),left,top,w,h,alpha,0,lengths));rasterCount++;
+            layers.Add(new(name,left,top,w,h,alpha,0,lengths));rasterCount++;
             for(int y=0;y<h;y++)
             {
                 token.ThrowIfCancellationRequested();
@@ -121,25 +161,12 @@ internal static class LayeredPsd
                 }
             }
         }
-        void Part(XElement part,bool root)
+        foreach (var layer in plan.Layers)
         {
-            if(!visited.Add(Reference(Field(part,"guid"))))throw new InvalidDataException("Repeated Part in PSD layer hierarchy.");
-            if(!root)layers.Add(new("</Layer group>",0,0,0,0,255,3,[]));
-            double DrawOrder(XElement child)
-            {
-                if(child.Name!="CDrawableGuid")return 500;
-                var source=meshes[Reference(child)];
-                return DefaultValue(runtime[(string)Field(source,"id").Attribute("idstr")!],"draw_order");
-            }
-            foreach(var child in Field(part,"_childGuids").Elements().Reverse().OrderBy(DrawOrder))
-            {
-                token.ThrowIfCancellationRequested();
-                if(child.Name=="CPartGuid")Part(parts[Reference(child)],false);
-                else if(child.Name=="CDrawableGuid")Mesh(meshes[Reference(child)]);
-            }
-            if(!root)layers.Add(new(Label(part),0,0,0,0,255,1,[]));
+            token.ThrowIfCancellationRequested();
+            if (layer.Mesh is { } mesh) Mesh(mesh);
+            else layers.Add(new(layer.Name, 0, 0, 0, 0, 255, layer.Divider, []));
         }
-        Part(parts.Values.Single(e=>(string?)e.Element("CPartId")?.Attribute("idstr")=="__RootPart__"),true);
         if(rasterCount==0)throw new InvalidDataException("No ArtMesh with usable triangles and an available atlas page.");
         using var output=File.Create(path);
         Tag(output,"8BPS");U16(output,1);output.Write(new byte[6]);U16(output,4);U32(output,height);U32(output,width);

@@ -195,71 +195,86 @@ public static class Recovery
             var output=await stdout;var error=await stderr;
             if(process.ExitCode!=0)throw new InvalidDataException("Conversion failed. Existing outputs were not changed.\r\n"+error);
             using var summary=JsonDocument.Parse(output);var s=summary.RootElement;
-            SetProgress(23,"Restoring physics and parameter groups from companion files…");
-            var projectXml = CaffArchive.ReadProjectXml(staged);
-            using var recovered = JsonDocument.Parse(File.ReadAllBytes(modelJson));
-            var enrichment = ProjectEnricher.Apply(projectXml, plan, recovered.RootElement);
-            SetProgress(28,"Preparing companion motions and checking recovered geometry…");
-            var extra=Path.Combine(temp,"editor-import");
-            var companions=CompanionExporter.Export(plan,recovered.RootElement,extra);
-            var projectEntries = new Dictionary<string, byte[]>();
-            var artworkFiles = new Dictionary<string, string>();
-            var psds=plan.PsdInputs.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            var psdResults=new List<PsdImportResult>();
-            var psdFolder=Path.Combine(extra,"psd-source");
-            PsdBatchMatches? batch=null;
-            if(psds.Length>1)
-                batch=PsdBatchMatches.Scan(psds,plan.MatchPsdArtwork||plan.RelinkPsdTextures,recovered.RootElement,plan.Textures,Stage);
-            for(int i=0;i<psds.Length;i++)
-            {
-                string label=$"PSD {i+1}/{psds.Length} ({Path.GetFileName(psds[i])})";
-                string folder=psds.Length==1?psdFolder:Path.Combine(psdFolder,$"{i+1:D3}");
-                SetProgress(30+45*i/psds.Length,label);
-                var result=PsdImporter.Import(projectXml,projectEntries,psds[i],folder,plan.MatchPsdArtwork,
-                    plan.Textures,message=>Stage(label+" — "+message),plan.RelinkPsdTextures,
-                    p=>SetProgress(30+45*(100*i+p)/(100*psds.Length),stage),batch,i,recovered.RootElement);
-                psdResults.Add(result);
-            }
-            SetProgress(83,"Recovering runtime blend shapes and individual atlas source images…");
-            var supplemental=RestoreRuntimeRig(plan.Input, projectXml, recovered.RootElement);
-            List<string> deformerNames = ["Rig-based name inference disabled."];
-            if (plan.InferDeformerNames)
-            {
-                deformerNames = DeformerNames.NameFromRig(projectXml);
-                deformerNames.AddRange(DeformerNames.NameFromArtMeshes(projectXml));
-                if (!plan.InferArtworkNames) deformerNames.AddRange(DeformerNames.NameMeshesFromParts(projectXml));
-            }
-            var artworkRows = new List<ArtworkRow>();
-            var artworkLinks = psdResults.SelectMany(r => r.AcceptedLinks).GroupBy(r => r.MeshId).ToDictionary(g => g.Key,g => g.Last());
-            supplemental.AddRange(RuntimeArtwork.Apply(projectXml,projectEntries,artworkFiles,recovered.RootElement,plan.Textures,Path.Combine(extra,"atlas-artwork"),Stage,out int skippedCrops,artworkRows,artworkLinks,cancellationToken));
-            if (plan.InferArtworkNames)
-            {
-                Stage("Inferring display names from atlas artwork…");
-                deformerNames.AddRange(ArtworkNames.Apply(projectXml, artworkFiles, artworkRows, cancellationToken));
-                if (plan.InferDeformerNames) deformerNames.AddRange(DeformerNames.NameMeshesFromParts(projectXml));
-            }
-            plan.Parameters = new ParameterHierarchy(projectXml).Read();
+            var extra = Path.Combine(temp, "editor-import");
+            var textureReport = Path.Combine(temp, "texture-accuracy.txt");
+            var (enrichment, companions, psds, psdResults, batch, skippedCrops, supplemental, deformerNames, validation, psdPlan) = PrepareProject();
+
             string stagedPsd=Path.Combine(temp,"working.psd");
-            if(plan.BuildWorkingPsd)
+            if (psdPlan is not null)
             {
                 Stage("Building layered working PSD…");
-                supplemental.AddRange(LayeredPsd.Build(stagedPsd,projectXml,recovered.RootElement,plan.Textures,Stage,cancellationToken));
+                // Return memory from the completed rig phase before allocating the large raster buffers.
+                if (new FileInfo(modelJson).Length >= 128L * 1024 * 1024)
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                supplemental.AddRange(LayeredPsd.Build(stagedPsd, psdPlan, plan.Textures, Stage, cancellationToken));
                 supplemental.Add("Working PSD output: "+plan.WorkingPsd);
             }
-            plan.Artwork=artworkRows;
-            var textureReport = Path.Combine(temp,"texture-accuracy.txt");
-            plan.TextureMeasurements = TextureAccuracy.Apply(projectXml,recovered.RootElement,plan.Textures);
-            File.WriteAllText(textureReport,plan.TextureMeasurements.ToReportText());
-            PhysicsModelMetadata.Apply(projectXml, projectEntries);
-            plan.AppliedPhysics = PhysicsReport.Read(projectXml,plan.PhysicsInfo,enrichment.Notes);
-            SetProgress(86,"Validating recovered project…");
-            var validation=RecoveryValidator.Validate(projectXml,recovered.RootElement,Path.Combine(extra,"validation"),plan.PhysicsInfo,cancellationToken);
-            if(validation.Errors.Count>0)throw new InvalidDataException("Recovery validation failed. Existing outputs were not changed.\r\n"+string.Join("\r\n",validation.Errors));
-            recovered.Dispose();
-            var assembled = Path.Combine(temp, "assembled.cmo3");
-            CaffArchive.RewriteProject(staged, assembled, projectXml, projectEntries, artworkFiles,
-                Path.Combine(temp, "main.zip"), cancellationToken);
-            File.Move(assembled, staged, overwrite: true);
+
+            (Enrichment enrichment, CompanionResult companions, string[] psds, List<PsdImportResult> psdResults,
+                PsdBatchMatches? batch, int skippedCrops, List<string> supplemental, List<string> deformerNames,
+                ValidationResult validation, LayeredPsd.RenderPlan? psdPlan) PrepareProject()
+            {
+                SetProgress(23,"Restoring physics and parameter groups from companion files…");
+                var projectXml = CaffArchive.ReadProjectXml(staged);
+                using var recovered = JsonDocument.Parse(File.ReadAllBytes(modelJson));
+                var enrichment = ProjectEnricher.Apply(projectXml, plan, recovered.RootElement);
+                SetProgress(28,"Preparing companion motions and checking recovered geometry…");
+                var companions=CompanionExporter.Export(plan,recovered.RootElement,extra);
+                var projectEntries = new Dictionary<string, byte[]>();
+                var artworkFiles = new Dictionary<string, string>();
+                var psds=plan.PsdInputs.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var psdResults=new List<PsdImportResult>();
+                var psdFolder=Path.Combine(extra,"psd-source");
+                PsdBatchMatches? batch=null;
+                if(psds.Length>1)
+                    batch=PsdBatchMatches.Scan(psds,plan.MatchPsdArtwork||plan.RelinkPsdTextures,recovered.RootElement,plan.Textures,Stage);
+                for(int i=0;i<psds.Length;i++)
+                {
+                    string label=$"PSD {i+1}/{psds.Length} ({Path.GetFileName(psds[i])})";
+                    string folder=psds.Length==1?psdFolder:Path.Combine(psdFolder,$"{i+1:D3}");
+                    SetProgress(30+45*i/psds.Length,label);
+                    var result=PsdImporter.Import(projectXml,projectEntries,psds[i],folder,plan.MatchPsdArtwork,
+                        plan.Textures,message=>Stage(label+" — "+message),plan.RelinkPsdTextures,
+                        p=>SetProgress(30+45*(100*i+p)/(100*psds.Length),stage),batch,i,recovered.RootElement);
+                    psdResults.Add(result);
+                }
+                SetProgress(83,"Recovering runtime blend shapes and individual atlas source images…");
+                var supplemental=RestoreRuntimeRig(plan.Input, projectXml, recovered.RootElement);
+                List<string> deformerNames = ["Rig-based name inference disabled."];
+                if (plan.InferDeformerNames)
+                {
+                    deformerNames = DeformerNames.NameFromRig(projectXml);
+                    deformerNames.AddRange(DeformerNames.NameFromArtMeshes(projectXml));
+                    if (!plan.InferArtworkNames) deformerNames.AddRange(DeformerNames.NameMeshesFromParts(projectXml));
+                }
+                var artworkRows = new List<ArtworkRow>();
+                var artworkLinks = psdResults.SelectMany(r => r.AcceptedLinks).GroupBy(r => r.MeshId).ToDictionary(g => g.Key,g => g.Last());
+                supplemental.AddRange(RuntimeArtwork.Apply(projectXml,projectEntries,artworkFiles,recovered.RootElement,plan.Textures,Path.Combine(extra,"atlas-artwork"),Stage,out int skippedCrops,artworkRows,artworkLinks,cancellationToken));
+                if (plan.InferArtworkNames)
+                {
+                    Stage("Inferring display names from atlas artwork…");
+                    deformerNames.AddRange(ArtworkNames.Apply(projectXml, artworkFiles, artworkRows, cancellationToken));
+                    if (plan.InferDeformerNames) deformerNames.AddRange(DeformerNames.NameMeshesFromParts(projectXml));
+                }
+                plan.Parameters = new ParameterHierarchy(projectXml).Read();
+                var psdPlan = plan.BuildWorkingPsd
+                    ? LayeredPsd.Prepare(projectXml, recovered.RootElement, plan.Textures, cancellationToken)
+                    : null;
+                plan.Artwork=artworkRows;
+                plan.TextureMeasurements = TextureAccuracy.Apply(projectXml,recovered.RootElement,plan.Textures);
+                File.WriteAllText(textureReport,plan.TextureMeasurements.ToReportText());
+                PhysicsModelMetadata.Apply(projectXml, projectEntries);
+                plan.AppliedPhysics = PhysicsReport.Read(projectXml,plan.PhysicsInfo,enrichment.Notes);
+                SetProgress(86,"Validating recovered project…");
+                var validation=RecoveryValidator.Validate(projectXml,recovered.RootElement,Path.Combine(extra,"validation"),plan.PhysicsInfo,cancellationToken);
+                if(validation.Errors.Count>0)throw new InvalidDataException("Recovery validation failed. Existing outputs were not changed.\r\n"+string.Join("\r\n",validation.Errors));
+                recovered.Dispose();
+                var assembled = Path.Combine(temp, "assembled.cmo3");
+                CaffArchive.RewriteProject(staged, assembled, projectXml, projectEntries, artworkFiles,
+                    Path.Combine(temp, "main.zip"), cancellationToken);
+                File.Move(assembled, staged, overwrite: true);
+                return (enrichment, companions, psds, psdResults, batch, skippedCrops, supplemental, deformerNames, validation, psdPlan);
+            }
             int warningCount = validation.Warnings.Count + s.GetProperty("warnings").GetArrayLength();
             plan.WarningCount = warningCount;
             plan.CompletionSummary = $"Engine and validation warnings: {warningCount}   ·   Atlas mesh crops skipped: {skippedCrops}";

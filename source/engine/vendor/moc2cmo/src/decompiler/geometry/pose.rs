@@ -390,9 +390,9 @@ fn corners_for_band(
             })?;
         let (lower, fraction) = bracket(binding.keys(), parameter.default()).ok_or_else(|| {
             Error::InvalidCmo3(format!(
-                "default value {} for parameter {:?} is outside {owner}'s key range",
-                parameter.default(),
-                parameter.id()
+                "cannot evaluate {owner} binding for parameter {:?} at default {}: expected finite, ordered keys",
+                parameter.id(),
+                parameter.default()
             ))
         })?;
         if fraction > 0.0 && corners.len() * 2 <= MAX_CORNERS {
@@ -421,19 +421,26 @@ fn corners_for_band(
 }
 
 fn bracket(keys: &[f32], value: f32) -> Option<(usize, f32)> {
+    if !value.is_finite()
+        || keys.iter().any(|key| !key.is_finite())
+        || keys.windows(2).any(|pair| pair[0] > pair[1])
+    {
+        return None;
+    }
     match keys {
-        [] => Some((0, 0.0)),
-        [key] => (value > key - EPS_KEY && value < key + EPS_KEY).then_some((0, 0.0)),
+        [] | [_] => Some((0, 0.0)),
         _ => {
-            if value < keys[0] - EPS_KEY || value >= keys[keys.len() - 1] + EPS_KEY {
-                return None;
-            }
-            if value < keys[0] + EPS_KEY {
+            // A parameter can select several variants, each keyed over only
+            // part of its range. Sample the nearest end of this local grid.
+            if value <= keys[0] || value < keys[0] + EPS_KEY {
                 return Some((0, 0.0));
             }
             let mut upper = 1;
             while upper < keys.len() && keys[upper] + EPS_KEY <= value {
                 upper += 1;
+            }
+            if upper == keys.len() {
+                return Some((upper - 1, 0.0));
             }
             if value <= keys[upper] - EPS_KEY {
                 let span = keys[upper] - keys[upper - 1];
@@ -472,4 +479,21 @@ fn normalize_radians(mut value: f32) -> f32 {
         value += 2.0 * std::f32::consts::PI;
     }
     value
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::bracket;
+
+    #[test]
+    fn default_pose_samples_local_grid_endpoints() {
+        let keys = [2.0, 2.25, 3.0];
+        assert_eq!(bracket(&keys, 0.0), Some((0, 0.0)));
+        assert_eq!(bracket(&keys, 4.0), Some((2, 0.0)));
+        assert_eq!(bracket(&keys, 3.0), Some((2, 0.0)));
+        assert_eq!(bracket(&keys, 2.125), Some((0, 0.5)));
+        assert_eq!(bracket(&[2.0], 0.0), Some((0, 0.0)));
+        assert_eq!(bracket(&[3.0, 2.0], 0.0), None);
+    }
 }

@@ -1,3 +1,7 @@
+# MocRecovery 2.1.1
+
+- Recover models whose parameter defaults fall outside an individual deformer’s keyed range. Default-pose reconstruction uses the nearest key on that grid while preserving the original parameter defaults and keyforms.
+
 # MocRecovery 2.1.0
 
 - Add optional artwork-based naming for generic ArtMeshes and their controlling deformers. The pass uses atlas crop pixels and parameter bindings and works offline with runtime export files. The recovery report lists applied names and retained generic ArtMesh names.

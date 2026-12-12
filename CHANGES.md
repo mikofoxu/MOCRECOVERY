@@ -1,3 +1,7 @@
+# MocRecovery 2.1.4
+
+- Reclaim temporary conversion memory after recovery exits. Completed reports remain available in the app.
+
 # MocRecovery 2.1.3
 
 - Finish CMO3 validation and assembly before rasterizing the working PSD. The PSD builder receives only the default-pose render data it needs.

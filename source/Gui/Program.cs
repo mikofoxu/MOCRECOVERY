@@ -575,7 +575,22 @@ public sealed class MainWindow : Form
             using(var file=File.Create(engine))await resource.CopyToAsync(file,cancellation.Token);
             var updates=new Progress<RecoveryProgress>(p=>{if(!acceptingProgress||cancellation.IsCancellationRequested)return;if(p.Percent>=98)cancel.Enabled=false;progress.Value=p.Percent;progressPercent.Text=p.Percent+"%";status.Text=p.Message;});
             var selected=plan;
-            fullReport.Text=await Task.Run(()=>Recovery.ConvertAsync(selected,engine,replace,numericProgress:updates,cancellationToken:cancellation.Token));
+            fullReport.Text=await Task.Run(async () =>
+            {
+                try
+                {
+                    return await Recovery.ConvertAsync(selected, engine, replace,
+                        numericProgress: updates, cancellationToken: cancellation.Token);
+                }
+                finally
+                {
+                    // The conversion has unwound and disposed its temporary resources.
+                    // Compact the heap before returning control to the completed report.
+                    System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                        System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                }
+            });
             acceptingProgress=false;progress.Value=100;progressPercent.Text="100%";
             OpenCompletedReport(selected);
         }
